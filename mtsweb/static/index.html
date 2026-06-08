@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MTS Solution Viewer</title>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css" />
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand" data-nav="#/">🌐 MTS Viewer
+      <span class="brand-sub">Moment Tensor Solutions · GeoNet</span>
+    </div>
+    <nav class="tabs">
+      <a href="#/" data-tab="browse">Browse</a>
+      <a href="#/compare" data-tab="compare">Compare <span id="compareCount" class="pill">0</span></a>
+    </nav>
+    <div class="topsearch">
+      <input id="q" type="search" placeholder="Search event id or region…" />
+    </div>
+    <div class="catstat" id="catstat">…</div>
+  </header>
+
+  <main>
+    <!-- ===================== BROWSE ===================== -->
+    <section id="view-browse" class="view">
+      <aside class="filters" id="filters">
+        <div class="filt-head">
+          <h2>Filters</h2>
+          <button id="resetFilters" class="link">reset</button>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Magnitude (Mw)</label>
+          <div id="mwSlider" class="dualrange"></div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Depth (km)</label>
+          <div id="depthSlider" class="dualrange"></div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Time</label>
+          <div id="timeSlider" class="dualrange"></div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Mechanism</label>
+          <div id="mechFacets" class="facetlist"></div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Quality</label>
+          <div id="qualFacets" class="facetlist"></div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Min variance reduction: <span id="vrVal">0</span>%</label>
+          <input id="vrMin" type="range" min="0" max="100" value="0" step="1" />
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label">Max azimuthal gap: <span id="azVal">360</span>°</label>
+          <input id="azMax" type="range" min="0" max="360" value="360" step="5" />
+        </div>
+
+        <div class="filt-group checkrow">
+          <label><input type="checkbox" id="bboxFilter" /> Limit to map view</label>
+          <label><input type="checkbox" id="hasExternal" /> Has GeoNet/GCMT</label>
+        </div>
+      </aside>
+
+      <div class="mapwrap">
+        <div id="map"></div>
+        <div class="maplegend" id="maplegend"></div>
+      </div>
+
+      <aside class="results">
+        <div class="results-head">
+          <div><strong id="resultCount">0</strong> events</div>
+          <div class="results-tools">
+            <select id="sortSel" title="Sort">
+              <option value="time:desc">Newest</option>
+              <option value="time:asc">Oldest</option>
+              <option value="mw:desc">Largest Mw</option>
+              <option value="mw:asc">Smallest Mw</option>
+              <option value="vr:desc">Best VR</option>
+              <option value="depth:desc">Deepest</option>
+              <option value="azgap:asc">Lowest az-gap</option>
+            </select>
+          </div>
+        </div>
+        <div class="exportbar">
+          <span>Export:</span>
+          <a class="exp" data-fmt="csv">CSV</a>
+          <a class="exp" data-fmt="geojson">GeoJSON</a>
+          <a class="exp" data-fmt="ndk">NDK</a>
+          <a class="exp" data-fmt="quakeml">QuakeML</a>
+        </div>
+        <div id="resultList" class="resultlist"></div>
+        <div class="pager">
+          <button id="prevPage" class="btn">‹ Prev</button>
+          <span id="pageInfo"></span>
+          <button id="nextPage" class="btn">Next ›</button>
+        </div>
+      </aside>
+    </section>
+
+    <!-- ===================== DETAIL ===================== -->
+    <section id="view-detail" class="view" hidden></section>
+
+    <!-- ===================== COMPARE ===================== -->
+    <section id="view-compare" class="view" hidden></section>
+  </main>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="/static/vendor/leaflet.js"></script>
+  <script src="/static/beachball.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+# Moment Tensor Solution Viewer — backend dependencies.
+# These are already present on the GNS seismology box; pinned loosely so the app
+# also stands up in a fresh virtualenv.
+fastapi>=0.110
+uvicorn[standard]>=0.27
+lxml>=4.9
+obspy>=1.4        # NDK/QuakeML round-trip, GCMT ingest
+numpy>=1.24
+# stdlib used directly: sqlite3, csv, json, urllib
