@@ -16,13 +16,29 @@ const state = {
     q: "", mw_min: null, mw_max: null, depth_min: null, depth_max: null,
     t0: null, t1: null, mech: new Set(), quality: new Set(),
     vr_min: 0, azgap_max: 360, bbox: null, has_external: false,
+    exclude_suspect: false,
   },
   sort: "time", order: "desc",
   page: 0, total: 0,
   map: null, bbLayer: null, tile: null,
   sliders: {},
+  colorMode: "mech", selected: null,
   compare: new Set(JSON.parse(localStorage.getItem("mts_compare") || "[]")),
 };
+
+// Depth colour ramp (km) — shallow warm → deep cool, NZ-subduction friendly.
+const DEPTH_BINS = [
+  [15, "#e8553b"], [40, "#e8853b"], [70, "#e0c52e"], [120, "#46b96b"],
+  [200, "#3a9bd9"], [350, "#4a5bd9"], [Infinity, "#8a4bd6"],
+];
+function depthColor(d) {
+  if (d == null || isNaN(d)) return "#8b98a5";
+  for (const [hi, c] of DEPTH_BINS) if (d <= hi) return c;
+  return "#8a4bd6";
+}
+function isSuspect(ev) {
+  return ev.mw == null || ev.mw > 8 || ev.n_stations === 0;
+}
 
 function mechBucket(t) {
   if (!t) return "unknown";
@@ -118,7 +134,154 @@ function filterParams() {
   if (f.azgap_max < 360) p.set("azgap_max", f.azgap_max);
   if (f.bbox) p.set("bbox", f.bbox);
   if (f.has_external) p.set("has_external", "1");
+  if (f.exclude_suspect) p.set("exclude_suspect", "1");
   return p;
+}
+
+// ----------------------------------------------------------------------------
+// Shareable filter permalinks — full browse state lives in the URL hash.
+// ----------------------------------------------------------------------------
+function isBrowseHash(h) { return !h || h === "#" || h === "#/" || h.startsWith("#/?"); }
+function browseQuery(h) { const i = (h || "").indexOf("?"); return i >= 0 ? h.slice(i + 1) : ""; }
+
+function serializeBrowse() {
+  const p = filterParams();
+  if (state.sort !== "time") p.set("sort", state.sort);
+  if (state.order !== "desc") p.set("order", state.order);
+  if (state.colorMode !== "mech") p.set("color", state.colorMode);
+  return p.toString();
+}
+
+function browseHref() { const qs = serializeBrowse(); return "#/" + (qs ? "?" + qs : ""); }
+
+// Keep the browse URL in sync (no re-route — uses replaceState).
+function updateHash() {
+  if (!isBrowseHash(location.hash)) return;
+  const qs = serializeBrowse();
+  history.replaceState(null, "", "#/" + (qs ? "?" + qs : ""));
+}
+
+function applyBrowse(qs) {
+  const p = new URLSearchParams(qs), f = state.filters;
+  f.q = p.get("q") || "";
+  f.mw_min = p.has("mw_min") ? +p.get("mw_min") : null;
+  f.mw_max = p.has("mw_max") ? +p.get("mw_max") : null;
+  f.depth_min = p.has("depth_min") ? +p.get("depth_min") : null;
+  f.depth_max = p.has("depth_max") ? +p.get("depth_max") : null;
+  f.t0 = p.has("t0") ? +p.get("t0") : null;
+  f.t1 = p.has("t1") ? +p.get("t1") : null;
+  f.mech = new Set(p.get("mech") ? p.get("mech").split(",") : []);
+  f.quality = new Set(p.get("quality") ? p.get("quality").split(",") : []);
+  f.vr_min = p.has("vr_min") ? +p.get("vr_min") : 0;
+  f.azgap_max = p.has("azgap_max") ? +p.get("azgap_max") : 360;
+  f.bbox = p.get("bbox") || null;
+  f.has_external = p.get("has_external") === "1";
+  f.exclude_suspect = p.get("exclude_suspect") === "1";
+  state.sort = p.get("sort") || "time";
+  state.order = p.get("order") || "desc";
+  state.colorMode = p.get("color") || "mech";
+  syncFilterUI();
+}
+
+function syncFilterUI() {
+  const f = state.filters, ex = state.meta.extent;
+  const mwMin = Math.floor(ex.c ?? 2), mwMax = Math.min(Math.ceil(ex.d ?? 8), 8);
+  const dMax = Math.ceil(ex.f ?? 300);
+  const tMin = Math.floor(ex.a ?? 0), tMax = Math.ceil(ex.b ?? 1);
+  $("#q").value = f.q;
+  if (state.sliders.mw) {
+    state.sliders.mw.set(f.mw_min ?? mwMin, f.mw_max ?? mwMax);
+    state.sliders.depth.set(f.depth_min ?? 0, f.depth_max ?? dMax);
+    state.sliders.time.set(f.t0 ?? tMin, f.t1 ?? tMax);
+  }
+  $("#vrMin").value = f.vr_min; $("#vrVal").textContent = f.vr_min;
+  $("#azMax").value = f.azgap_max; $("#azVal").textContent = f.azgap_max;
+  $("#hasExternal").checked = f.has_external;
+  $("#excludeSuspect").checked = f.exclude_suspect;
+  $("#bboxFilter").checked = !!f.bbox;
+  $("#sortSel").value = `${state.sort}:${state.order}`;
+  $("#colorMode").value = state.colorMode;
+  buildFacets();
+  if (state.bbLayer) state.bbLayer.setColorMode(state.colorMode);
+  renderLegend();
+}
+
+// ----------------------------------------------------------------------------
+// Resizable browse panels (filters | map | results)
+// ----------------------------------------------------------------------------
+function wireResizers() {
+  const vb = $("#view-browse");
+  const saved = JSON.parse(localStorage.getItem("mts_cols") || "{}");
+  if (saved.filters) vb.style.setProperty("--col-filters", saved.filters + "px");
+  if (saved.results) vb.style.setProperty("--col-results", saved.results + "px");
+  setupResizer($("#resizeL"), "filters", "--col-filters", 1, [200, 560]);
+  setupResizer($("#resizeR"), "results", "--col-results", -1, [260, 620]);
+}
+
+function setupResizer(handle, key, cssVar, sign, [lo, hi]) {
+  if (!handle) return;
+  handle.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    const vb = $("#view-browse");
+    const startX = e.clientX;
+    const startW = parseFloat(getComputedStyle(vb).getPropertyValue(cssVar)) ||
+      (key === "filters" ? 288 : 376);
+    handle.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    const onMove = (ev) => {
+      const w = Math.max(lo, Math.min(hi, startW + sign * (ev.clientX - startX)));
+      vb.style.setProperty(cssVar, w + "px");
+    };
+    const onUp = () => {
+      document.removeEventListener("mousemove", onMove);
+      document.removeEventListener("mouseup", onUp);
+      handle.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      if (state.map) state.map.invalidateSize();   // re-fit Leaflet after resize
+      const cur = JSON.parse(localStorage.getItem("mts_cols") || "{}");
+      cur[key] = parseFloat(getComputedStyle(vb).getPropertyValue(cssVar));
+      localStorage.setItem("mts_cols", JSON.stringify(cur));
+    };
+    document.addEventListener("mousemove", onMove);
+    document.addEventListener("mouseup", onUp);
+  });
+  // Double-click a divider to reset that panel to its default width.
+  handle.addEventListener("dblclick", () => {
+    $("#view-browse").style.removeProperty(cssVar);
+    const cur = JSON.parse(localStorage.getItem("mts_cols") || "{}");
+    delete cur[key]; localStorage.setItem("mts_cols", JSON.stringify(cur));
+    if (state.map) state.map.invalidateSize();
+  });
+}
+
+// Highlight + recenter the last-opened event when returning to the map.
+function recenterSelected() {
+  if (!state.selected || !state.bbLayer) return;
+  state.bbLayer.setSelected(state.selected.id);
+  const { lat, lon } = state.selected;
+  if (lat != null && lon != null) {
+    state.map.setView(L.latLng(lat, lon), Math.max(state.map.getZoom(), 7));
+  }
+}
+
+// Clipboard with a fallback (navigator.clipboard needs a secure context).
+function copyText(text, okMsg) {
+  const done = () => toast(okMsg);
+  const fallback = () => {
+    const ta = el("textarea", {}); ta.value = text;
+    ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.append(ta); ta.select();
+    try { document.execCommand("copy"); done(); }
+    catch (e) { toast("Copy this URL: " + text); }
+    ta.remove();
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    } else fallback();
+  } catch (e) { fallback(); }
 }
 
 // ----------------------------------------------------------------------------
@@ -134,24 +297,30 @@ function initMap() {
   }
   // Beachball canvas overlay (no clustering): one canvas, focal mechanisms
   // drawn from each event's nodal plane.
-  state.bbLayer = new BeachballCanvasLayer({ minR: 4, maxR: 17, dotThreshold: 9000 });
+  state.bbLayer = new BeachballCanvasLayer();   // size ∝ Mw (see layer defaults)
   state.bbLayer._onModeChange = (dots, n) => setLegendNote(dots, n);
   state.bbLayer.addTo(state.map);
 
   // Hover tooltip + click navigation via canvas hit-testing.
   const tip = state._maptip = el("div", { class: "bb-tip" }); tip.hidden = true;
   $("#map").appendChild(tip);
+  let lastHitId = null;
   state.map.on("mousemove", (e) => {
     const f = state.bbLayer.hitTest(e.containerPoint);
     if (f) {
-      tip.hidden = false;
-      tip.innerHTML = `<b>${f.event_id}</b> · Mw ${fmt(f.mw, 1)}<br>${f.mechanism_type || ""}<br>` +
-        `${isoShort(f.origin_time)} · ${fmtInt(f.depth_km)} km`;
+      if (f.event_id !== lastHitId) {            // only rebuild the DOM on change
+        lastHitId = f.event_id;
+        tip.replaceChildren(                     // text nodes — no innerHTML/XSS
+          el("strong", {}, f.event_id), ` · Mw ${fmt(f.mw, 1)}`, el("br"),
+          f.mechanism_type || "", el("br"),
+          `${isoShort(f.origin_time)} · ${fmtInt(f.depth_km)} km`);
+        tip.hidden = false;
+        state.map.getContainer().style.cursor = "pointer";
+      }
       tip.style.left = (e.containerPoint.x + 14) + "px";
       tip.style.top = (e.containerPoint.y + 14) + "px";
-      state.map.getContainer().style.cursor = "pointer";
-    } else {
-      tip.hidden = true; state.map.getContainer().style.cursor = "";
+    } else if (lastHitId !== null) {
+      lastHitId = null; tip.hidden = true; state.map.getContainer().style.cursor = "";
     }
   });
   state.map.on("click", (e) => {
@@ -174,9 +343,17 @@ function applyBboxFromMap() {
 
 function renderLegend() {
   const lg = $("#maplegend");
-  lg.innerHTML = "<div style='color:var(--muted);margin-bottom:4px'>Mechanism · size ∝ Mw</div>";
-  for (const [k, c] of Object.entries(MECH_COLOR)) {
-    lg.append(el("div", { class: "row" }, el("span", { class: "swatch", style: `background:${c}` }), k));
+  lg.innerHTML = "";
+  if (state.colorMode === "depth") {
+    lg.append(el("div", { style: "color:var(--muted);margin-bottom:4px" }, "Depth (km) · size ∝ Mw"));
+    const labels = ["0–15", "15–40", "40–70", "70–120", "120–200", "200–350", "350+"];
+    DEPTH_BINS.forEach(([, c], i) => lg.append(
+      el("div", { class: "row" }, el("span", { class: "swatch", style: `background:${c}` }), labels[i])));
+  } else {
+    lg.append(el("div", { style: "color:var(--muted);margin-bottom:4px" }, "Mechanism · size ∝ Mw"));
+    for (const [k, c] of Object.entries(MECH_COLOR)) {
+      lg.append(el("div", { class: "row" }, el("span", { class: "swatch", style: `background:${c}` }), k));
+    }
   }
   lg.append(el("div", { class: "legend-note", id: "legendNote" }, ""));
 }
@@ -209,7 +386,8 @@ async function updateMap() {
       event_id: p.event_id, lat, lon,
       mw: (p.mw == null || isNaN(p.mw)) ? 4 : p.mw,
       mechanism_type: p.mechanism_type, depth_km: p.depth_km,
-      origin_time: p.origin_time, color: mechColor(p.mechanism_type), paths,
+      origin_time: p.origin_time, paths,
+      colorMech: mechColor(p.mechanism_type), colorDepth: depthColor(p.depth_km),
     });
   }
   state.bbLayer.setFeatures(feats);
@@ -251,7 +429,9 @@ async function updateList() {
         el("div", { class: "sub" }, `${isoShort(ev.origin_time)} · ${ev.mechanism_type || "?"}`),
         el("div", { class: "sub" }, `${ev.region || ""}`)),
       el("div", { class: "right" },
-        el("div", { class: "mw" }, "Mw " + fmt(ev.mw, 1)),
+        el("div", { class: "mw" },
+          isSuspect(ev) ? el("span", { class: "suspect", title: "Implausible solution (Mw>8 or no stations)" }, "⚠ ") : "",
+          "Mw " + fmt(ev.mw, 1)),
         el("div", { class: "sub" }, fmtInt(ev.depth_km) + " km"),
         qbadge(ev.quality_label)));
     list.append(row);
@@ -299,6 +479,7 @@ function updateFacetCounts(facets) {
 // Browse orchestration
 // ----------------------------------------------------------------------------
 const refresh = debounce(async () => {
+  updateHash();
   try { await Promise.all([updateList(), updateMap()]); }
   catch (e) { toast("Error: " + e.message); }
 }, 180);
@@ -334,6 +515,8 @@ function wireFilters() {
     state.filters.azgap_max = +e.target.value; state.page = 0; refresh(); });
   $("#hasExternal").addEventListener("change", (e) => { state.filters.has_external = e.target.checked;
     state.page = 0; refresh(); });
+  $("#excludeSuspect").addEventListener("change", (e) => { state.filters.exclude_suspect = e.target.checked;
+    state.page = 0; refresh(); });
   $("#bboxFilter").addEventListener("change", (e) => {
     if (e.target.checked) applyBboxFromMap(); else state.filters.bbox = null;
     state.page = 0; refresh(); });
@@ -343,7 +526,16 @@ function wireFilters() {
 
   $("#sortSel").addEventListener("change", (e) => {
     const [s, o] = e.target.value.split(":"); state.sort = s; state.order = o;
-    state.page = 0; updateList(); });
+    state.page = 0; updateHash(); updateList(); });
+
+  $("#colorMode").addEventListener("change", (e) => {
+    state.colorMode = e.target.value;
+    state.bbLayer.setColorMode(state.colorMode); renderLegend(); updateHash(); });
+
+  $("#copySearchLink").addEventListener("click", () => {
+    updateHash();
+    copyText(location.href, "Search link copied to clipboard");
+  });
 
   $("#prevPage").addEventListener("click", () => { if (state.page > 0) { state.page--; updateList(); } });
   $("#nextPage").addEventListener("click", () => { state.page++; updateList(); });
@@ -360,10 +552,11 @@ function wireFilters() {
 function resetFilters() {
   state.filters = { q: "", mw_min: null, mw_max: null, depth_min: null, depth_max: null,
     t0: null, t1: null, mech: new Set(), quality: new Set(), vr_min: 0, azgap_max: 360,
-    bbox: null, has_external: false };
+    bbox: null, has_external: false, exclude_suspect: false };
   $("#q").value = ""; $("#vrMin").value = 0; $("#vrVal").textContent = "0";
   $("#azMax").value = 360; $("#azVal").textContent = "360";
   $("#hasExternal").checked = false; $("#bboxFilter").checked = false;
+  $("#excludeSuspect").checked = false;
   state.sliders.mw.reset(); state.sliders.depth.reset(); state.sliders.time.reset();
   buildFacets(); state.page = 0; refresh();
 }
@@ -385,12 +578,18 @@ async function renderDetail(id) {
   const view = $("#view-detail"); view.innerHTML = "<div class='empty'>Loading…</div>";
   let d;
   try { d = await api(`/api/events/${id}`); }
-  catch (e) { view.innerHTML = `<div class='empty'>Could not load ${id}: ${e.message}</div>`; return; }
+  catch (e) {
+    // Build via el()/text nodes — `id` comes from the URL hash and must not be
+    // interpolated into innerHTML (XSS via a shared link).
+    view.replaceChildren(el("div", { class: "empty" }, `Could not load ${id}: ${e.message}`));
+    return;
+  }
   const e = d.event;
   const inCompare = state.compare.has(id);
+  state.selected = { id, lat: e.latitude, lon: e.longitude };
 
   view.innerHTML = "";
-  view.append(el("div", { class: "crumbs" }, el("a", { "data-nav": "#/" }, "‹ Back to browse")));
+  view.append(el("div", { class: "crumbs" }, el("a", { "data-nav": browseHref() }, "‹ Back to browse")));
 
   // Header
   const head = el("div", { class: "detail-head" });
@@ -417,6 +616,12 @@ async function renderDetail(id) {
     kv("Quality", qbadge(e.quality_label)),
     kv("VR", fmt(e.variance_reduction, 0) + "%"));
   view.append(kvs);
+
+  if (isSuspect(e)) view.append(el("div", { class: "suspect-banner" },
+    "⚠ This solution looks implausible — " +
+    (e.mw > 8 ? `Mw ${fmt(e.mw, 1)} is physically unrealistic for this catalogue. ` : "") +
+    (e.n_stations === 0 ? "No stations were recorded for the inversion. " : "") +
+    "Treat it as a poorly-constrained / artefact result."));
 
   // Two-column body
   const grid = el("div", { class: "detail-grid" });
@@ -524,7 +729,7 @@ async function renderDetail(id) {
   if (zip) links.append(el("a", { href: zip.url }, "Archive (zip)"));
   for (const fmtName of ["quakeml", "ndk", "csv", "geojson"])
     links.append(el("a", { href: `/api/export?format=${fmtName}&ids=${id}` }, fmtName.toUpperCase()));
-  links.append(el("a", { onclick: () => { navigator.clipboard.writeText(location.origin + `/#/event/${id}`); toast("Permalink copied"); } }, "🔗 Permalink"));
+  links.append(el("a", { onclick: () => copyText(location.origin + `/#/event/${id}`, "Permalink copied") }, "🔗 Permalink"));
   dl.append(links);
   right.append(dl);
 
@@ -549,7 +754,7 @@ function toggleCompare(id) {
 
 async function renderCompare() {
   const view = $("#view-compare"); view.innerHTML = "";
-  view.append(el("div", { class: "crumbs" }, el("a", { "data-nav": "#/" }, "‹ Back to browse")));
+  view.append(el("div", { class: "crumbs" }, el("a", { "data-nav": browseHref() }, "‹ Back to browse")));
   view.append(el("h1", {}, "Compare solutions"));
   const ids = [...state.compare];
   if (!ids.length) {
@@ -631,7 +836,13 @@ function route() {
   if (mEvent) { showView("detail"); renderDetail(decodeURIComponent(mEvent[1])); return; }
   if (h.startsWith("#/compare")) { showView("compare"); renderCompare(); return; }
   showView("browse");
-  if (state.map) setTimeout(() => state.map.invalidateSize(), 60);
+  // The hash is the source of truth for browse state. Apply it only when it
+  // carries a (different) query — a bare "#/" keeps the in-memory filters, so
+  // the logo / back links never silently wipe an active search.
+  const qs = browseQuery(h);
+  if (qs && qs !== serializeBrowse()) { applyBrowse(qs); refresh(); }
+  updateHash();
+  if (state.map) setTimeout(() => { state.map.invalidateSize(); recenterSelected(); }, 60);
 }
 
 // ----------------------------------------------------------------------------
@@ -645,8 +856,8 @@ document.addEventListener("click", (e) => {
 async function init() {
   try { state.meta = await api("/api/meta"); }
   catch (e) {
-    document.body.innerHTML = `<div style='padding:40px'>Backend not ready: ${e.message}<br>
-      Build the index with <code>python -m mtsweb.ingest</code>.</div>`;
+    document.body.replaceChildren(el("div", { style: "padding:40px" },
+      `Backend not ready: ${e.message}. Build the index with: python -m mtsweb.ingest`));
     return;
   }
   const m = state.meta;
@@ -657,8 +868,9 @@ async function init() {
   initMap();
   buildFacets();
   wireFilters();
+  wireResizers();
   window.addEventListener("hashchange", route);
-  route();
+  route();          // applies any shared filter state carried in the URL
   refresh();
 }
 init();

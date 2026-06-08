@@ -105,9 +105,19 @@ function beachballPaths(s1, d1, r1) {
 const BeachballCanvasLayer = L.Layer.extend({
   initialize(opts) {
     this._features = [];
-    this._opts = Object.assign({ minR: 5, maxR: 16, dotThreshold: 3500 }, opts || {});
+    // Radius (px) = minR at mwBase, growing mwScale px per magnitude unit,
+    // clamped to maxR. Steep enough that the dense Mw 3.5–5.5 range reads as
+    // visibly different sizes, not a uniform field.
+    this._opts = Object.assign(
+      { minR: 4, maxR: 20, mwBase: 3.5, mwScale: 4.5, dotThreshold: 9000 },
+      opts || {});
     this._hits = [];
+    this._selectedId = null;
+    this._colorMode = "mech";   // 'mech' | 'depth'
   },
+  setSelected(id) { this._selectedId = id; if (this._map) this._reset(); },
+  setColorMode(mode) { this._colorMode = mode; if (this._map) this._reset(); },
+  _colorFor(f) { return this._colorMode === "depth" ? f.colorDepth : f.colorMech; },
   onAdd(map) {
     this._map = map;
     const canvas = this._canvas = L.DomUtil.create("canvas", "mts-bb-canvas leaflet-zoom-hide");
@@ -145,26 +155,30 @@ const BeachballCanvasLayer = L.Layer.extend({
       if (pt.x < -pad || pt.y < -pad || pt.x > size.x + pad || pt.y > size.y + pad) continue;
       vis.push([f, pt]);
     }
+    // Z-order: draw smallest magnitudes first so the largest events sit on top.
+    vis.sort((a, b) => (a[0].mw || 0) - (b[0].mw || 0));
     const dots = vis.length > this._opts.dotThreshold;
     for (const [f, pt] of vis) {
-      const r = Math.max(this._opts.minR, Math.min(this._opts.maxR, 3 + (f.mw - 3) * 2.2)) || 5;
+      const o = this._opts;
+      const r = Math.max(3, Math.min(o.maxR, o.minR + (f.mw - o.mwBase) * o.mwScale)) || 5;
       this._hits.push({ x: pt.x, y: pt.y, r, f });
-      if (dots || !f.paths) { this._drawDot(ctx, pt.x, pt.y, Math.max(3, r * 0.6), f.color); }
-      else { this._drawBeach(ctx, pt.x, pt.y, r, f); }
+      const color = this._colorFor(f);
+      if (dots || !f.paths) this._drawDot(ctx, pt.x, pt.y, Math.max(3, r * 0.6), color);
+      else this._drawBeach(ctx, pt.x, pt.y, r, f, color);
+      if (f.event_id === this._selectedId) this._drawHighlight(ctx, pt.x, pt.y, r);
     }
-    if (dots && this._onModeChange) this._onModeChange(true, vis.length);
-    else if (this._onModeChange) this._onModeChange(false, vis.length);
+    if (this._onModeChange) this._onModeChange(dots, vis.length);
   },
   _drawDot(ctx, x, y, r, color) {
     ctx.beginPath(); ctx.arc(x, y, r, 0, 2 * Math.PI);
     ctx.fillStyle = color; ctx.globalAlpha = 0.85; ctx.fill(); ctx.globalAlpha = 1;
     ctx.lineWidth = 0.7; ctx.strokeStyle = "#0b0f14"; ctx.stroke();
   },
-  _drawBeach(ctx, cx, cy, r, f) {
+  _drawBeach(ctx, cx, cy, r, f, color) {
     // white disc background
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI);
     ctx.fillStyle = "#ffffff"; ctx.fill();
-    // compressional region in mechanism colour, then dilatational white on top
+    // compressional region in mechanism/depth colour, then dilatational white
     const fillPoly = (pts, style) => {
       if (!pts || !pts.length) return;
       ctx.beginPath();
@@ -172,11 +186,17 @@ const BeachballCanvasLayer = L.Layer.extend({
       for (let i = 1; i < pts.length; i++) ctx.lineTo(cx + pts[i][0] * r, cy - pts[i][1] * r);
       ctx.closePath(); ctx.fillStyle = style; ctx.fill();
     };
-    fillPoly(f.paths.comp, f.color);
+    fillPoly(f.paths.comp, color);
     fillPoly(f.paths.dil, "#ffffff");
     // outline
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI);
     ctx.lineWidth = 0.8; ctx.strokeStyle = "#0b0f14"; ctx.stroke();
+  },
+  _drawHighlight(ctx, cx, cy, r) {
+    ctx.beginPath(); ctx.arc(cx, cy, r + 4, 0, 2 * Math.PI);
+    ctx.lineWidth = 3; ctx.strokeStyle = "#ffd23f"; ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy, r + 4, 0, 2 * Math.PI);
+    ctx.lineWidth = 1; ctx.strokeStyle = "#0b0f14"; ctx.stroke();
   },
   hitTest(containerPoint) {
     // search from the end (drawn last = on top)

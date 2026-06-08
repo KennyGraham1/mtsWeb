@@ -36,6 +36,11 @@ SORT_FIELDS = {"time": "origin_epoch", "mw": "mw", "depth": "depth_km",
                "vr": "variance_reduction", "quality": "quality_label",
                "azgap": "az_gap"}
 
+# Compact column set for the map's GeoJSON — only what the beachball layer needs.
+MAP_COLUMNS = ["event_id", "latitude", "longitude", "depth_km", "mw",
+               "mechanism_type", "origin_time", "n_stations",
+               "np1_strike", "np1_dip", "np1_rake"]
+
 
 # --------------------------------------------------------------------------- #
 # DB helpers
@@ -109,6 +114,9 @@ def build_filters(q) -> tuple[str, list]:
     if q.get("has_external") in ("1", "true", "yes"):
         clauses.append(
             "event_id IN (SELECT event_id FROM external_solutions)")
+    # Hide implausible / artefact solutions (Mw > 8, no stations, missing Mw).
+    if q.get("exclude_suspect") in ("1", "true", "yes"):
+        clauses.append("(mw IS NOT NULL AND mw <= 8 AND n_stations > 0)")
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where, args
 
@@ -187,10 +195,20 @@ def api_events_geojson(request: Request, limit: int = Query(20000, le=50000)):
     conn = get_db()
     try:
         where, args = build_filters(request.query_params)
-        cols = ",".join(LIST_COLUMNS)
+        cols = ",".join(MAP_COLUMNS)
         rows = conn.execute(
             f"SELECT {cols} FROM events{where} LIMIT ?", args + [limit]).fetchall()
-        return JSONResponse(export.rows_to_geojson([dict(r) for r in rows]))
+        # Compact FeatureCollection — only the fields the map needs.
+        features = []
+        for r in rows:
+            if r["longitude"] is None or r["latitude"] is None:
+                continue
+            features.append({
+                "type": "Feature",
+                "geometry": {"type": "Point", "coordinates": [r["longitude"], r["latitude"]]},
+                "properties": {k: r[k] for k in MAP_COLUMNS if k not in ("latitude", "longitude")},
+            })
+        return JSONResponse({"type": "FeatureCollection", "features": features})
     finally:
         conn.close()
 
@@ -303,9 +321,15 @@ def api_kagan_matrix(ids: str):
 # Static assets straight from the pipeline output (path-traversal safe)
 # --------------------------------------------------------------------------- #
 def _safe_asset(event_id: str, name: str) -> Path:
-    edir = config.event_dir(event_id).resolve()
-    target = (edir / name).resolve()
-    if edir not in target.parents or not target.is_file():
+    # Resolve, then require the result to stay under DATA_ROOT. Anchoring to the
+    # root (not the event_id-derived dir) blocks `event_id=".."`-style escapes.
+    root = config.DATA_ROOT.resolve()
+    target = (config.event_dir(event_id) / name).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        raise HTTPException(404, "No such asset")
+    if not target.is_file():
         raise HTTPException(404, "No such asset")
     if target.name in config.ASSET_DENYLIST:
         raise HTTPException(403, "Forbidden")

@@ -9,9 +9,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand" data-nav="#/">🌐 MTS Viewer
-      <span class="brand-sub">Moment Tensor Solutions · GeoNet</span>
-    </div>
+    <div class="brand" data-nav="#/">🌐 MTS Viewer</div>
     <nav class="tabs">
       <a href="#/" data-tab="browse">Browse</a>
       <a href="#/compare" data-tab="compare">Compare <span id="compareCount" class="pill">0</span></a>
@@ -69,13 +67,29 @@
         <div class="filt-group checkrow">
           <label><input type="checkbox" id="bboxFilter" /> Limit to map view</label>
           <label><input type="checkbox" id="hasExternal" /> Has GeoNet/GCMT</label>
+          <label><input type="checkbox" id="excludeSuspect" /> Exclude artefacts (Mw&gt;8, no stations)</label>
+        </div>
+
+        <div class="filt-group">
+          <button id="copySearchLink" class="btn" style="width:100%">🔗 Copy link to this search</button>
         </div>
       </aside>
 
+      <div class="resizer" id="resizeL" title="Drag to resize"></div>
+
       <div class="mapwrap">
         <div id="map"></div>
+        <div class="mapcontrols">
+          <label for="colorMode">Colour</label>
+          <select id="colorMode">
+            <option value="mech">Mechanism</option>
+            <option value="depth">Depth</option>
+          </select>
+        </div>
         <div class="maplegend" id="maplegend"></div>
       </div>
+
+      <div class="resizer" id="resizeR" title="Drag to resize"></div>
 
       <aside class="results">
         <div class="results-head">

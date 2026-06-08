@@ -9,9 +9,15 @@ It reads the pipeline's per-event output directories directly (the canonical
 SQLite index for fast search/faceting, and serves three surfaces:
 
 * **Browse / discover** — a map-first view of every event, each drawn as its
-  **focal-mechanism beachball** (rendered client-side from the nodal planes,
-  coloured by mechanism — no clustering), plus faceted search and Mw / depth /
-  time range sliders. Hover for a tooltip; click a beachball to open the event.
+  **focal-mechanism beachball** (rendered client-side from the nodal planes —
+  no clustering, larger magnitudes drawn on top), coloured by **mechanism or
+  depth**, plus faceted search and Mw / depth / time range sliders. Hover for a
+  tooltip; click a beachball to open the event. **Quality control is applied by
+  default** (see below) — sub-standard solutions are filtered out unless you tick
+  **"Show QC-failed"**. Every search has a **shareable permalink** (the full
+  filter state lives in the URL — "Copy link to this search"). The three panels
+  (filters · map · results) are **drag-resizable** (double-click a divider to
+  reset); widths persist across sessions.
 * **Event detail** — beachball, nodal planes, principal axes, moment tensor,
   waveform-fit diagnostics, provenance, downloads, and a side-by-side comparison
   against GeoNet's official MT and Global CMT (where ingested).
@@ -138,18 +144,42 @@ python -m mtsweb.external geonet
 #   …or from a local copy:
 python -m mtsweb.external geonet /path/to/GeoNet_CMT_solutions.csv
 
-# Global CMT — download an NDK catalogue from globalcmt.org, then match by
-# origin time (±60 s) + epicentral distance (±75 km):
-python -m mtsweb.external gcmt jan76_dec2020.ndk
-#   or fetch directly:
+# Global CMT — auto-download the catalogue (1976–2020 bundle + recent monthly
+# files), region-filter to NZ, and match by origin time (±60 s) + distance (±75 km):
+python -m mtsweb.external gcmt --auto
+#   …or from a local / remote NDK file:
+python -m mtsweb.external gcmt jan76_dec20.ndk
 python -m mtsweb.external gcmt --url https://www.ldeo.columbia.edu/.../catalog.ndk
 ```
 
 Both are incremental and safe to re-run. (GeoNet's FDSN *event* service does not
 carry focal mechanisms, which is why the CSV is used.)
 
-After ingesting, ~2,000 of our events gain a GeoNet side-by-side comparison
-(Kagan angle, ΔDepth, ΔMw) in the event-detail view.
+After ingesting, **~2,070 events gain a GeoNet** comparison and **~220 a Global
+CMT** comparison (208 have both) — shown side-by-side with Kagan angle, ΔDepth
+and ΔMw in the event-detail view.
+
+---
+
+## Quality control
+
+Solutions that fail QC are **filtered out of the app by default** (nothing is
+deleted — tick **"Show QC-failed"**, or pass `include_failed=1`, to reveal them;
+the event-detail page always shows *why* a solution failed). A solution passes
+only if it meets **all** hard criteria:
+
+| Criterion | Default | Env override | Rationale |
+|---|---|---|---|
+| Plausible Mw | `≤ 8.0` | `MTS_QC_MAX_MW` | rejects the Mw 8–10 inversion artefacts |
+| Stations | `≥ 8` | `MTS_QC_MIN_STATIONS` | few-station solutions overfit (high VR, wrong mechanism — empirically ~50° off GeoNet at ≤7 stations) |
+| Variance reduction | `≥ 40 %` | `MTS_QC_MIN_VR` | standard waveform-fit floor (VR ≥ 0.4) |
+| Azimuthal gap | `≤ 180°` | `MTS_QC_MAX_AZGAP` | coverage; poorly-sampled focal sphere is unreliable |
+
+Low double-couple % (`< 30`, `MTS_QC_LOW_DC`) is shown as an **advisory** flag but
+not excluded (a genuinely non-DC source can be real). With the defaults, **~51 %
+of the catalogue passes** (the rest is dominated by poor azimuthal coverage and
+sparse station counts). All thresholds are environment-tunable — no re-ingest
+needed, just restart. The criteria live in `mtsweb/qc.py`.
 
 ---
 
@@ -168,7 +198,8 @@ After ingesting, ~2,000 of our events gain a GeoNet side-by-side comparison
 
 Filter params (shared by list / geojson / export): `q`, `bbox=W,S,E,N`,
 `t0`,`t1`, `mw_min`,`mw_max`, `depth_min`,`depth_max`, `vr_min`, `azgap_max`,
-`mech=` (comma list), `quality=` (comma list), `has_external=1`.
+`mech=` (comma list), `quality=` (comma list), `has_external=1`,
+`include_failed=1` (disable the default QC gate and return everything).
 
 ---
 
