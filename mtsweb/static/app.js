@@ -1173,6 +1173,9 @@ function statEvent(f) {
   if (p.origin_time) { const t = Date.parse(p.origin_time.replace(" ", "T")); if (!isNaN(t)) epoch = t / 1000; }
   return { id: p.event_id, depth: p.depth_km == null ? null : +p.depth_km,
     mw: p.mw == null ? null : +p.mw, mechanism_type: p.mechanism_type, epoch,
+    strike: p.np1_strike == null ? null : +p.np1_strike,
+    dip: p.np1_dip == null ? null : +p.np1_dip,
+    rake: p.np1_rake == null ? null : +p.np1_rake,
     vr: p.variance_reduction == null ? null : +p.variance_reduction,
     az_gap: p.az_gap == null ? null : +p.az_gap,
     quality: p.quality_label, n_stations: p.n_stations };
@@ -1184,8 +1187,10 @@ const mwRadius = (mw, a = 2.5, k = 1.8, max = 9) => Math.max(a, Math.min(max, a 
 const xsBbSize = () => { const v = parseFloat(($("#bbSize") || {}).value); return isFinite(v) ? v : 1; };
 const xsBbThresh = () => { const v = parseFloat(($("#bbThresh") || {}).value); return isFinite(v) ? v : 0; };
 const mwRadiusXS = (mw) => Math.max(5, Math.min(22, 5 + ((mw || 3.5) - 3.5) * 4)) * xsBbSize();
+// Plots that draw focal-mechanism beachballs on a canvas overlay.
+const BEACHBALL_PLOTS = new Set(["cross-section", "mag-time", "depth-mag"]);
 function redrawBeachballs() {
-  if (state.sandboxChart && $("#sandboxPlotType").value === "cross-section") drawXSBeachballs(state.sandboxChart);
+  if (state.sandboxChart && BEACHBALL_PLOTS.has($("#sandboxPlotType").value)) drawXSBeachballs(state.sandboxChart);
 }
 
 // Section beachballs are reprojected onto the vertical section plane (GMT
@@ -1243,12 +1248,15 @@ function drawXSBeachballs(chart) {
   const ctx = cv.getContext("2d");
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.save();
-  ctx.beginPath(); ctx.rect(chart.plotLeft, chart.plotTop, chart.plotWidth, chart.plotHeight); ctx.clip();
-  const thr = xsBbThresh();
-  let nBall = 0, nDot = 0;
   const byMw = chart.series[0].points
     .filter((p) => p.plotX != null && p.plotY != null)
     .sort((a, b) => (a.mw || 0) - (b.mw || 0));   // ascending → largest drawn last (on top)
+  // Clip to the plot area expanded by the largest glyph, so a beachball sitting
+  // at an axis extreme is drawn in full rather than cut by the plot edge.
+  const m = byMw.reduce((mx, p) => Math.max(mx, mwRadiusXS(p.mw)), 8) + 2;
+  ctx.beginPath(); ctx.rect(chart.plotLeft - m, chart.plotTop - m, chart.plotWidth + 2 * m, chart.plotHeight + 2 * m); ctx.clip();
+  const thr = xsBbThresh();
+  let nBall = 0, nDot = 0;
   for (const p of byMw) {
     const cx = chart.plotLeft + p.plotX, cy = chart.plotTop + p.plotY;
     const color = p.color || depthColor(p.depth);
@@ -1405,18 +1413,20 @@ function syncYAxisControls() {
 function plotDepthHistogram(events) {
   const depths = events.map((e) => e.depth).filter((d) => d != null);
   const maxD = niceCeil(Math.max(20, ...depths), 25);
-  const binW = maxD <= 100 ? 5 : maxD <= 300 ? 10 : 20;
+  const binSel = ($("#histBin") || {}).value || "auto";
+  const binW = binSel === "auto" ? (maxD <= 100 ? 5 : maxD <= 300 ? 10 : 20) : +binSel;
+  const log = !!($("#histLog") && $("#histLog").checked);
   const nb = Math.ceil(maxD / binW);
   const counts = new Array(nb).fill(0);
   for (const d of depths) counts[Math.min(nb - 1, Math.floor(d / binW))]++;
-  const data = counts.map((c, i) => [i * binW + binW / 2, c]);
+  const data = counts.map((c, i) => [i * binW + binW / 2, c || null]);   // null bins draw no bar (log-safe)
   const sorted = [...depths].sort((a, b) => a - b); const med = sorted[sorted.length >> 1];
   mountChart({
     chart: { type: "column" },
     title: { text: "Depth distribution" },
     subtitle: { text: `${depths.length.toLocaleString()} events · ${binW} km bins` },
     xAxis: { min: 0, max: maxD, title: { text: "Focal depth (km)" }, plotLines: [{ value: med, color: "#e3a92f", dashStyle: "Dash", width: 1.6, zIndex: 5, label: { text: `median ${fmtInt(med)} km`, style: { color: "#e3a92f" } } }] },
-    yAxis: { title: { text: "Number of events" } },
+    yAxis: { type: log ? "logarithmic" : "linear", min: log ? null : 0, title: { text: "Number of events" + (log ? " (log)" : "") } },
     legend: { enabled: false },
     tooltip: { headerFormat: "", pointFormatter() {
       return ttHead(`${Math.round(this.x - binW / 2)}–${Math.round(this.x + binW / 2)} km`) +
@@ -1425,14 +1435,14 @@ function plotDepthHistogram(events) {
     plotOptions: { column: { color: "#4c91e8", borderWidth: 0, pointPadding: 0, groupPadding: 0, pointRange: binW } },
     series: [{ name: "Events", data }],
   });
-  return `${depths.length.toLocaleString()} events · median depth ${fmtInt(med)} km`;
+  return `${depths.length.toLocaleString()} events · median depth ${fmtInt(med)} km · ${binW} km bins${log ? " · log" : ""}`;
 }
 
 // ---- Gutenberg–Richter magnitude–frequency (b-value) --------------------- //
 function plotMagFreq(events) {
   const mags = events.map((e) => e.mw).filter((m) => m != null);
   if (mags.length < 5) { mountChart({ title: { text: "Gutenberg–Richter" }, series: [] }); return "too few magnitudes"; }
-  const bw = 0.1;
+  const bw = +(($("#mfBin") || {}).value || 0.1);
   const mMin = Math.floor(Math.min(...mags) / bw) * bw;
   const mMaxRaw = Math.max(...mags);
   const nb = Math.round((mMaxRaw - mMin) / bw) + 1;
@@ -1441,7 +1451,11 @@ function plotMagFreq(events) {
   const cum = new Array(nb).fill(0);
   for (let i = nb - 1, s = 0; i >= 0; i--) { s += inc[i]; cum[i] = s; }
   const magAt = (i) => +(mMin + i * bw).toFixed(2);
-  let mcIdx = 0; for (let i = 0; i < nb; i++) if (inc[i] > inc[mcIdx]) mcIdx = i;
+  // Mc: manual override (slider > 0) else the max-curvature peak of the incremental count.
+  const mcManual = +(($("#mfMc") || {}).value || 0);
+  let mcIdx;
+  if (mcManual > 0) mcIdx = Math.max(0, Math.min(nb - 1, Math.round((mcManual - mMin) / bw)));
+  else { mcIdx = 0; for (let i = 0; i < nb; i++) if (inc[i] > inc[mcIdx]) mcIdx = i; }
   const Mc = magAt(mcIdx);
   const above = mags.filter((m) => m >= Mc - 1e-9);
   const meanM = above.reduce((a, b) => a + b, 0) / above.length;
@@ -1459,7 +1473,7 @@ function plotMagFreq(events) {
   mountChart({
     chart: { zooming: { type: "xy" } },
     title: { text: "Gutenberg–Richter (cumulative)" },
-    subtitle: { text: `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · a = ${aval.toFixed(2)} · Mc = ${Mc.toFixed(1)} · N≥Mc = ${above.length.toLocaleString()}` },
+    subtitle: { text: `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · a = ${aval.toFixed(2)} · Mc = ${Mc.toFixed(1)}${mcManual > 0 ? " (manual)" : ""} · N≥Mc = ${above.length.toLocaleString()}` },
     xAxis: { title: { text: "Magnitude (Mw)" }, plotLines: [{ value: Mc, color: "#46b96b", dashStyle: "Dash", width: 1.4, zIndex: 4, label: { text: `Mc ${Mc.toFixed(1)}`, style: { color: "#46b96b" } } }] },
     yAxis: { type: "logarithmic", min: 0.7, title: { text: "Cumulative N (≥ M)" } },
     legend: { enabled: true, align: "right", verticalAlign: "top", floating: true, backgroundColor: "rgba(13,15,18,.55)" },
@@ -1471,32 +1485,35 @@ function plotMagFreq(events) {
     series: [
       { type: "line", name: "GR fit", data: [[Mc, lineN(Mc)], [mMax, lineN(mMax)]], color: "#e3a92f", dashStyle: "Dash", lineWidth: 2, marker: { enabled: false }, enableMouseTracking: false },
       { type: "scatter", name: "N ≥ M", data: cumData, marker: { radius: 4, symbol: "circle" } },
-      { type: "scatter", name: "incremental", data: incData, color: "#ea6956", marker: { radius: 2.6, symbol: "diamond" }, visible: false },
+      { type: "scatter", name: "incremental", data: incData, color: "#ea6956", marker: { radius: 2.6, symbol: "diamond" }, visible: !!($("#mfInc") && $("#mfInc").checked) },
     ],
   });
-  return `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · Mc = ${Mc.toFixed(1)} · ${mags.length.toLocaleString()} events`;
+  return `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · Mc = ${Mc.toFixed(1)}${mcManual > 0 ? " (manual)" : ""} · ${mags.length.toLocaleString()} events`;
 }
 
 // ---- Magnitude vs time --------------------------------------------------- //
 function plotMagTime(events, colorMode) {
   const pts = events.filter((e) => e.mw != null && e.epoch != null);
-  const data = pts.map((e) => ({ x: e.epoch * 1000, y: e.mw, id: e.id, depth: e.depth, mech: e.mechanism_type,
-    color: sandboxColorOf(e), marker: { radius: mwRadius(e.mw) } }));
+  // Beachballs (map-view) drawn on a canvas overlay, like the cross-section.
+  const data = pts.map((e) => ({ x: e.epoch * 1000, y: e.mw, mw: e.mw, id: e.id, depth: e.depth, mech: e.mechanism_type,
+    s: e.strike, d: e.dip, r: e.rake, color: sandboxColorOf(e),
+    marker: { radius: mwRadiusXS(e.mw), fillColor: "rgba(0,0,0,0)", lineWidth: 0 } }));
   mountChart({
-    chart: { type: "scatter", zooming: { type: "xy" } },
+    chart: { type: "scatter", zooming: { type: "xy" }, events: { render() { drawXSBeachballs(this); } } },
     title: { text: "Magnitude vs time" },
     subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
-    xAxis: { type: "datetime", title: { text: "Year" } },
-    yAxis: { title: { text: "Magnitude (Mw)" } },
+    xAxis: { type: "datetime", title: { text: "Year" }, minPadding: 0.03, maxPadding: 0.03 },
+    yAxis: { title: { text: "Magnitude (Mw)" }, minPadding: 0.06, maxPadding: 0.06, startOnTick: false, endOnTick: false },
     legend: { enabled: false },
     tooltip: { pointFormatter() {
       return ttHead(this.id) + ttRow("Magnitude", "Mw " + this.y.toFixed(1)) +
         ttRow("Depth", Math.round(this.depth) + " km") +
         ttRow("Date", Highcharts.dateFormat("%e %b %Y", this.x)) +
-        (this.mech ? ttRow("Mechanism", this.mech) : "");
+        (this.mech ? ttRow("Mechanism", this.mech) : "") +
+        `<br><span style="color:#6b7682;font-size:11px">click to open event</span>`;
     } },
     plotOptions: { scatter: { cursor: "pointer", point: { events: { click() { if (this.id) navigate(`#/event/${this.id}`); } } } } },
-    series: [{ name: "Events", data, marker: { symbol: "circle", fillOpacity: 0.7, lineWidth: 0.4, lineColor: "#05070a" } }],
+    series: [{ name: "Events", data, marker: { symbol: "circle", fillOpacity: 0.5, lineWidth: 0 } }],
   });
   renderColorLegend(Math.max(20, ...pts.map((e) => e.depth || 0)));
   return `${pts.length.toLocaleString()} events`;
@@ -1505,41 +1522,49 @@ function plotMagTime(events, colorMode) {
 // ---- Cumulative seismicity rate ------------------------------------------ //
 function plotCumulative(events) {
   const ev = events.filter((e) => e.epoch != null).sort((a, b) => a.epoch - b.epoch);
-  const data = ev.map((e, i) => [e.epoch * 1000, i + 1]);
+  const mode = ($("#cumMode") || {}).value || "count";
+  const moment = (mw) => Math.pow(10, 1.5 * mw + 9.1);   // scalar seismic moment M0 (N·m)
+  let cum = 0;
+  const data = ev.map((e) => { cum += mode === "moment" ? (e.mw != null ? moment(e.mw) : 0) : 1; return [e.epoch * 1000, cum]; });
+  const isMoment = mode === "moment";
+  $("#sandboxTitle").textContent = isMoment ? "Cumulative seismic moment" : "Cumulative seismicity rate";
   mountChart({
     chart: { type: "area", zooming: { type: "x" } },
-    title: { text: "Cumulative number of events" },
-    subtitle: { text: `${ev.length.toLocaleString()} events · slope = seismicity rate` },
     xAxis: { type: "datetime", title: { text: "Time" } },
-    yAxis: { title: { text: "Cumulative count" }, min: 0 },
+    yAxis: { title: { text: isMoment ? "Cumulative seismic moment ΣM₀ (N·m)" : "Cumulative count" }, min: 0 },
     legend: { enabled: false },
     tooltip: { pointFormatter() {
-      return ttHead(Highcharts.dateFormat("%e %b %Y", this.x)) + ttRow("Cumulative", this.y.toLocaleString() + " events");
+      return ttHead(Highcharts.dateFormat("%e %b %Y", this.x)) +
+        ttRow(isMoment ? "ΣM₀" : "Cumulative", isMoment ? this.y.toExponential(2) + " N·m" : this.y.toLocaleString() + " events");
     } },
-    plotOptions: { area: { color: "#4c91e8", fillOpacity: 0.16, lineWidth: 2, marker: { enabled: false }, step: "left", threshold: 0 } },
+    plotOptions: { area: { color: isMoment ? "#b07cd6" : "#4c91e8", fillOpacity: 0.16, lineWidth: 2, marker: { enabled: false }, step: isMoment ? null : "left", threshold: 0 } },
     series: [{ name: "Cumulative", data }],
   });
-  return `${ev.length.toLocaleString()} events`;
+  return isMoment ? `ΣM₀ = ${cum.toExponential(2)} N·m · ${ev.length.toLocaleString()} events`
+    : `${ev.length.toLocaleString()} events · slope = rate`;
 }
 
 // ---- Depth vs magnitude -------------------------------------------------- //
 function plotDepthMag(events, colorMode) {
   const pts = events.filter((e) => e.mw != null && e.depth != null);
-  const data = pts.map((e) => ({ x: e.mw, y: e.depth, id: e.id, mech: e.mechanism_type,
-    color: sandboxColorOf(e) }));
+  // Beachballs (map-view) drawn on a canvas overlay, like the cross-section.
+  const data = pts.map((e) => ({ x: e.mw, y: e.depth, mw: e.mw, depth: e.depth, id: e.id, mech: e.mechanism_type,
+    s: e.strike, d: e.dip, r: e.rake, color: sandboxColorOf(e),
+    marker: { radius: mwRadiusXS(e.mw), fillColor: "rgba(0,0,0,0)", lineWidth: 0 } }));
   mountChart({
-    chart: { type: "scatter", zooming: { type: "xy" } },
+    chart: { type: "scatter", zooming: { type: "xy" }, events: { render() { drawXSBeachballs(this); } } },
     title: { text: "Depth vs magnitude" },
     subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
-    xAxis: { title: { text: "Magnitude (Mw)" } },
-    yAxis: { reversed: true, min: 0, title: { text: "Depth (km)" } },
+    xAxis: { title: { text: "Magnitude (Mw)" }, minPadding: 0.05, maxPadding: 0.05, startOnTick: false, endOnTick: false },
+    yAxis: { reversed: true, title: { text: "Depth (km)" }, minPadding: 0.05, maxPadding: 0.05, startOnTick: false, endOnTick: false },
     legend: { enabled: false },
     tooltip: { pointFormatter() {
       return ttHead(this.id) + ttRow("Magnitude", "Mw " + this.x.toFixed(1)) +
-        ttRow("Depth", Math.round(this.y) + " km") + (this.mech ? ttRow("Mechanism", this.mech) : "");
+        ttRow("Depth", Math.round(this.y) + " km") + (this.mech ? ttRow("Mechanism", this.mech) : "") +
+        `<br><span style="color:#6b7682;font-size:11px">click to open event</span>`;
     } },
     plotOptions: { scatter: { cursor: "pointer", point: { events: { click() { if (this.id) navigate(`#/event/${this.id}`); } } } } },
-    series: [{ name: "Events", data, marker: { radius: 3.3, symbol: "circle", fillOpacity: 0.6, lineWidth: 0 } }],
+    series: [{ name: "Events", data, marker: { symbol: "circle", fillOpacity: 0.5, lineWidth: 0 } }],
   });
   renderColorLegend(Math.max(20, ...pts.map((e) => e.depth || 0)));
   return `${pts.length.toLocaleString()} events`;
@@ -1552,17 +1577,22 @@ function plotMechBreakdown(events) {
   const cats = (state.meta.mechanism_types || []).filter((m) => counts[m]);
   for (const m in counts) if (!cats.includes(m)) cats.push(m);
   const data = cats.map((m) => ({ name: m, y: counts[m], color: mechColor(m) }));
-  mountChart({
+  const pie = (($("#mechChart") || {}).value || "bar") === "pie";
+  const tip = { headerFormat: "", pointFormatter() {
+    return ttHead(this.name) + ttRow("Events", this.y.toLocaleString()) +
+      ttRow("Share", (100 * this.y / events.length).toFixed(1) + "%");
+  } };
+  mountChart(pie ? {
+    chart: { type: "pie" },
+    tooltip: tip,
+    plotOptions: { pie: { borderColor: "#0b0f14", borderWidth: 1, dataLabels: { enabled: true, format: "{point.name}: {point.percentage:.0f}%", style: { color: "#c6ccd4", textOutline: "none", fontWeight: "500" } } } },
+    series: [{ name: "Events", data }],
+  } : {
     chart: { type: "column" },
-    title: { text: "Mechanism breakdown" },
-    subtitle: { text: `${events.length.toLocaleString()} events` },
     xAxis: { type: "category", title: { text: null }, labels: { rotation: -25, style: { fontSize: "11px" } } },
     yAxis: { title: { text: "Number of events" } },
     legend: { enabled: false },
-    tooltip: { headerFormat: "", pointFormatter() {
-      return ttHead(this.name) + ttRow("Events", this.y.toLocaleString()) +
-        ttRow("Share", (100 * this.y / events.length).toFixed(1) + "%");
-    } },
+    tooltip: tip,
     plotOptions: { column: { borderWidth: 0, dataLabels: { enabled: true, color: "#c6ccd4", style: { textOutline: "none" } } } },
     series: [{ name: "Events", data }],
   });
@@ -1722,7 +1752,13 @@ function syncSandboxControls() {
   // Colour-by lives in the toolbar next to the legend it drives; show it only on
   // the plots where colour actually encodes something.
   $("#colorGroup").style.display = (isXS || type === "mag-time" || type === "depth-mag") ? "" : "none";
+  // focal-mechanism (beachball) density controls apply to every beachball plot
+  $("#beachballControls").style.display = BEACHBALL_PLOTS.has(type) ? "" : "none";
   if (isXS) syncYAxisControls();
+  // per-plot controls for the 6 secondary plots
+  $("#statControls").style.display = isXS ? "none" : "";
+  for (const g of $$("#statControls .stat-ctrl"))
+    g.style.display = (!isXS && g.dataset.plots.split(/\s+/).includes(type)) ? "block" : "none";
   // Title is derived from the selected option (minus its parenthetical) so the
   // toolbar heading can never drift from the plot list — it is the single source
   // of truth now that the on-chart Highcharts titles are dropped.
@@ -1765,10 +1801,22 @@ async function drawSandboxPlot() {
   let data;
   try { data = await api("/api/events.geojson?" + filterParams().toString()); }
   catch (e) { sandboxEmpty("Error: " + e.message, "Load failed"); return; }
+  state._statData = data;   // cache so per-plot controls re-render without refetching
   if (type === "cross-section") return renderCrossSection(data);
 
   const events = data.features.map(statEvent).filter(Boolean);
   if (!events.length) { sandboxEmpty("No events match the current filters", "0 events"); return; }
+  const fn = STAT_PLOTS[type] || STAT_PLOTS["depth-hist"];
+  $("#crossSectionSummary").textContent = fn(events);
+}
+
+// Re-render the current secondary plot from cached data (a control changed the
+// binning/axis/type but not the filters) — no network refetch.
+function replotStat() {
+  const type = $("#sandboxPlotType").value;
+  if (type === "cross-section" || !state._statData) return;
+  const events = state._statData.features.map(statEvent).filter(Boolean);
+  if (!events.length) return;
   const fn = STAT_PLOTS[type] || STAT_PLOTS["depth-hist"];
   $("#crossSectionSummary").textContent = fn(events);
 }
@@ -1850,7 +1898,7 @@ function wireSandbox() {
   $("#bbSize").addEventListener("input", (e) => {
     $("#bbSizeVal").textContent = (+e.target.value).toFixed(1);
     const ch = state.sandboxChart;
-    if (ch && $("#sandboxPlotType").value === "cross-section")
+    if (ch && BEACHBALL_PLOTS.has($("#sandboxPlotType").value))
       ch.series[0].points.forEach((p) => { if (p.graphic) p.graphic.attr({ r: mwRadiusXS(p.mw) }); });   // keep hit-area in sync
     redrawBeachballs();
   });
@@ -1860,6 +1908,11 @@ function wireSandbox() {
     if (state._xs && state._xs.events) replotCrossSection();   // same data, new axis — no refetch
     else drawSandboxPlot();
   });
+  // Per-plot secondary-plot controls (re-render from cached data, no refetch).
+  for (const id of ["#histBin", "#histLog", "#mfBin", "#mfInc", "#cumMode", "#mechChart"])
+    $(id).addEventListener("change", replotStat);
+  $("#mfMc").addEventListener("input", (e) => { $("#mfMcVal").textContent = +e.target.value > 0 ? (+e.target.value).toFixed(1) : "auto"; });
+  $("#mfMc").addEventListener("change", replotStat);
   $("#fitProfileMap").addEventListener("click", () => {
     if (state.profileMap && state.profileBounds && state.profileBounds.isValid()) {
       state.profileMap.fitBounds(state.profileBounds.pad(0.08), { animate: false });

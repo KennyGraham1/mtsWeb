@@ -223,24 +223,68 @@
           </div>
         </div>
 
-        <div class="filt-group">
-          <label class="filt-label">Beachballs</label>
-          <div class="rail-sub">
-            <label class="filt-label tight" for="bbThresh">Mw ≥ <span id="bbThreshVal">0</span> <span class="hint">(smaller as dots)</span></label>
-            <input id="bbThresh" type="range" min="0" max="7" value="0" step="0.5" />
-            <label class="filt-label tight" for="bbSize">Size: <span id="bbSizeVal">1.0</span>×</label>
-            <input id="bbSize" type="range" min="0.5" max="2.5" value="1" step="0.1" />
-            <div id="veRow">
-              <label class="filt-label tight" for="xsVE">Vertical exaggeration</label>
-              <select id="xsVE" class="control-input" data-tooltip="Fill = scale to the card (fast scanning); 1:1 = true isometric scale (no exaggeration); 2×/5× = depth axis stretched. The factor is always shown in the section subtitle.">
-                <option value="fill">Fill card</option>
-                <option value="1">1 : 1 (true)</option>
-                <option value="2">2× depth</option>
-                <option value="5">5× depth</option>
-              </select>
-            </div>
-            <div id="bbCount" class="hint bb-count"></div>
-          </div>
+        <div class="filt-group" id="veRow">
+          <label class="filt-label tight" for="xsVE">Vertical exaggeration</label>
+          <select id="xsVE" class="control-input" data-tooltip="Fill = scale to the card (fast scanning); 1:1 = true isometric scale (no exaggeration); 2×/5× = depth axis stretched. The factor is always shown in the section subtitle.">
+            <option value="fill">Fill card</option>
+            <option value="1">1 : 1 (true)</option>
+            <option value="2">2× depth</option>
+            <option value="5">5× depth</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="filt-group" id="beachballControls">
+        <label class="filt-label">Focal mechanisms</label>
+        <div class="rail-sub">
+          <label class="filt-label tight" for="bbThresh">Beachballs for Mw ≥ <span id="bbThreshVal">0</span> <span class="hint">(smaller as dots)</span></label>
+          <input id="bbThresh" type="range" min="0" max="7" value="0" step="0.5" />
+          <label class="filt-label tight" for="bbSize">Size: <span id="bbSizeVal">1.0</span>×</label>
+          <input id="bbSize" type="range" min="0.5" max="2.5" value="1" step="0.1" />
+          <div id="bbCount" class="hint bb-count"></div>
+        </div>
+      </div>
+
+      <div id="statControls">
+        <div class="filt-group stat-ctrl" data-plots="depth-hist">
+          <label class="filt-label" for="histBin">Bin width</label>
+          <select id="histBin" class="control-input">
+            <option value="auto">Auto</option>
+            <option value="5">5 km</option>
+            <option value="10">10 km</option>
+            <option value="20">20 km</option>
+            <option value="25">25 km</option>
+          </select>
+          <label class="checkrow stat-check"><input type="checkbox" id="histLog" /> Log count axis</label>
+        </div>
+
+        <div class="filt-group stat-ctrl" data-plots="mag-freq">
+          <label class="filt-label" for="mfBin">Magnitude bin</label>
+          <select id="mfBin" class="control-input">
+            <option value="0.1">0.1</option>
+            <option value="0.2">0.2</option>
+            <option value="0.25">0.25</option>
+            <option value="0.5">0.5</option>
+          </select>
+          <label class="filt-label tight mt8" for="mfMc">Mc: <span id="mfMcVal">auto</span></label>
+          <input id="mfMc" type="range" min="0" max="7" value="0" step="0.1" data-tooltip="0 = auto (max-curvature). Drag to set the completeness magnitude manually." />
+          <label class="checkrow stat-check"><input type="checkbox" id="mfInc" /> Show incremental</label>
+        </div>
+
+        <div class="filt-group stat-ctrl" data-plots="cumulative">
+          <label class="filt-label" for="cumMode">Cumulative of</label>
+          <select id="cumMode" class="control-input">
+            <option value="count">Event count</option>
+            <option value="moment">Seismic moment (ΣM₀)</option>
+          </select>
+        </div>
+
+        <div class="filt-group stat-ctrl" data-plots="mech-breakdown">
+          <label class="filt-label" for="mechChart">Chart type</label>
+          <select id="mechChart" class="control-input">
+            <option value="bar">Bars</option>
+            <option value="pie">Pie</option>
+          </select>
         </div>
       </div>
     </div>

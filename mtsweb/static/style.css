@@ -503,6 +503,9 @@ table.params td.num { text-align: right; font-variant-numeric: tabular-nums; }
 .btn-ghost { background: transparent; color: var(--muted); border-color: var(--line-2); }
 .btn-ghost:hover { color: var(--text); border-color: var(--accent-border); }
 .bb-count { display: block; margin-top: 2px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stat-check { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--muted); font-size: 12px; }
+.filt-label.mt8 { margin-top: 9px; }
+#statControls .stat-ctrl { display: none; }   /* shown per plot by JS */
 .hint { color: var(--faint); font-weight: 400; text-transform: none; letter-spacing: 0; font-size: 10.5px; }
 
 /* RIGHT: one bordered + shadowed workspace shell */
