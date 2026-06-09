@@ -73,6 +73,43 @@ function sandboxColorOf(e) {
   }
 }
 const COLOR_LABEL = { depth: "depth", mech: "mechanism", mw: "magnitude", vr: "variance reduction", azgap: "az-gap", stations: "stations", quality: "quality" };
+
+// ---- Sandbox colour-key (legend) ---------------------------------------- //
+function _rampCss(fn, lo, hi) {
+  const s = [];
+  for (let i = 0; i <= 12; i++) s.push(fn(lo + (hi - lo) * i / 12));
+  return `linear-gradient(90deg, ${s.join(",")})`;
+}
+function colorLegendSpec(maxDepth) {
+  const mode = sandboxColorMode();
+  if (mode === "mech") return { kind: "swatch", title: "Mechanism", items: (state.meta.mechanism_types || []).map((m) => [m, mechColor(m)]) };
+  if (mode === "quality") return { kind: "swatch", title: "Quality", items: Object.entries(QUAL_COLOR) };
+  if (mode === "depth") return { kind: "ramp", title: "Depth (km)", lo: 0, hi: maxDepth || 300, css: _rampCss(depthColor, 0, maxDepth || 300) };
+  if (mode === "mw") return { kind: "ramp", title: "Magnitude (Mw)", lo: 3, hi: 7.5, css: _rampCss(mwColor, 3, 7.5) };
+  if (mode === "vr") return { kind: "ramp", title: "Variance reduction (%)", lo: 0, hi: 100, css: _rampCss(vrColor, 0, 100) };
+  if (mode === "azgap") return { kind: "ramp", title: "Azimuthal gap (°)", lo: 0, hi: 360, css: _rampCss(azColor, 0, 360) };
+  if (mode === "stations") return { kind: "ramp", title: "Station count", lo: 0, hi: 30, css: _rampCss(stationsColor, 0, 30) };
+  return null;
+}
+function renderColorLegend(maxDepth) {
+  const host = document.getElementById("xsLegend"); if (!host) return;
+  const spec = colorLegendSpec(maxDepth);
+  if (!spec) { host.hidden = true; host.replaceChildren(); return; }
+  host.hidden = false;
+  const kids = [el("div", { class: "leg-title" }, spec.title)];
+  if (spec.kind === "swatch") {
+    const row = el("div", { class: "leg-swatches" });
+    for (const [name, c] of spec.items) row.append(el("span", { class: "leg-sw" }, el("i", { style: `background:${c}` }), name));
+    kids.push(row);
+  } else {
+    const mid = Math.round((spec.lo + spec.hi) / 2);
+    kids.push(el("div", { class: "leg-bar", style: `background:${spec.css}` }));
+    kids.push(el("div", { class: "leg-scale" },
+      el("span", {}, String(Math.round(spec.lo))), el("span", {}, String(mid)), el("span", {}, String(Math.round(spec.hi)))));
+  }
+  host.replaceChildren(...kids);
+}
+function clearColorLegend() { const h = document.getElementById("xsLegend"); if (h) { h.hidden = true; h.replaceChildren(); } }
 // Client-side QC check (mirrors the server thresholds from /api/meta) so the
 // list can badge failing solutions when "Show QC-failed" is on.
 function qcFail(ev) {
@@ -285,7 +322,13 @@ function wireResizers() {
   window.addEventListener("resize", debounce(() => {
     applySavedPanelWidths();
     if (state.map) state.map.invalidateSize();
-  }, 100));
+    // The section's V.E. (and any fixed-factor height) is computed from the plot
+    // width, so re-plot the cross-section on resize (from cached data — no
+    // refetch, and without disturbing the user's map pan/zoom).
+    if (state.sandboxChart && $("#sandboxPlotType").value === "cross-section" && !$("#view-sandbox").hidden) {
+      replotCrossSection();
+    }
+  }, 150));
 }
 
 function savedPanelWidths() {
@@ -1060,7 +1103,6 @@ function niceCeil(v, step) {
 // ----------------------------------------------------------------------------
 // Sandbox plots — Highcharts (the profile map stays on Leaflet)
 // ----------------------------------------------------------------------------
-const HC_H = 520, HC_H_XS = 560;
 let _hcThemed = false;
 function ensureHcTheme() {
   if (_hcThemed || typeof Highcharts === "undefined") return;
@@ -1108,6 +1150,14 @@ function ttRow(label, value) {
 
 function mountChart(config) {
   ensureHcTheme();
+  clearColorLegend();   // colour plots re-render it after mounting
+  // The toolbar (#sandboxTitle) owns the heading and #crossSectionSummary owns the
+  // stats, so suppress the on-chart title to avoid doubled labels. Subtitles are
+  // suppressed too unless a plot opts in (the cross-section keeps one for V.E.).
+  config.title = { text: undefined };
+  if (!config._keepSubtitle) config.subtitle = { text: undefined };
+  delete config._keepSubtitle;
+  state.linkHoverId = null;   // a re-mounted chart carries no hover halo
   if (state.sandboxChart) { state.sandboxChart.destroy(); state.sandboxChart = null; }
   const host = $("#crossSectionPlot");
   host.classList.remove("empty");
@@ -1131,7 +1181,38 @@ function statEvent(f) {
 const mwRadius = (mw, a = 2.5, k = 1.8, max = 9) => Math.max(a, Math.min(max, a + ((mw || 3.5) - 3) * k));
 
 // ---- Depth cross-section with focal-mechanism beachballs ----------------- //
-const mwRadiusXS = (mw) => Math.max(5, Math.min(22, 5 + ((mw || 3.5) - 3.5) * 4));
+const xsBbSize = () => { const v = parseFloat(($("#bbSize") || {}).value); return isFinite(v) ? v : 1; };
+const xsBbThresh = () => { const v = parseFloat(($("#bbThresh") || {}).value); return isFinite(v) ? v : 0; };
+const mwRadiusXS = (mw) => Math.max(5, Math.min(22, 5 + ((mw || 3.5) - 3.5) * 4)) * xsBbSize();
+function redrawBeachballs() {
+  if (state.sandboxChart && $("#sandboxPlotType").value === "cross-section") drawXSBeachballs(state.sandboxChart);
+}
+
+// Section beachballs are reprojected onto the vertical section plane (GMT
+// pscoupe-style back hemisphere) via sectionSdr() — so they read correctly in
+// depth view rather than as map-view glyphs. Set false to fall back to map view.
+const SECTION_REPROJECT = true;
+let SECTION_PROJ_LABEL = SECTION_REPROJECT ? "section-projected (back hemisphere)" : "map-view (lower-hemisphere) mechanisms";
+
+// Bidirectional map↔section linked hover (coordinated-views brushing): hovering
+// a section glyph rings its epicentre on the map and vice-versa.
+function highlightMapMarker(id, on) {
+  const mk = state.profileMarkers && state.profileMarkers[id];
+  if (!mk) return;
+  if (on) { mk.setStyle({ weight: 2.4, color: "#fff" }); if (mk.setRadius) mk.setRadius((mk._baseRadius || 4) + 4); mk.bringToFront(); }
+  else { mk.setStyle({ weight: 0.8, color: "#071018" }); if (mk.setRadius) mk.setRadius(mk._baseRadius || 4); }
+}
+function setLinkHover(id, source) {
+  if (source === "map") {                       // hovering the map → ring the section glyph
+    if (state.linkHoverId === (id || null)) return;   // avoid redundant full repaints
+    state.linkHoverId = id || null;
+    redrawBeachballs();
+  } else {                                      // hovering the section → ring the map epicentre
+    if (state._mapHi && state._mapHi !== id) highlightMapMarker(state._mapHi, false);
+    state._mapHi = id || null;
+    if (id) highlightMapMarker(id, true);
+  }
+}
 
 // Beachballs are drawn on a CANVAS overlay above the Highcharts plot (the same
 // approach the map uses) — SVG can't render ~1000+ multi-hundred-point paths
@@ -1163,37 +1244,133 @@ function drawXSBeachballs(chart) {
   ctx.clearRect(0, 0, cv.width, cv.height);
   ctx.save();
   ctx.beginPath(); ctx.rect(chart.plotLeft, chart.plotTop, chart.plotWidth, chart.plotHeight); ctx.clip();
+  const thr = xsBbThresh();
+  let nBall = 0, nDot = 0;
   const byMw = chart.series[0].points
     .filter((p) => p.plotX != null && p.plotY != null)
     .sort((a, b) => (a.mw || 0) - (b.mw || 0));   // ascending → largest drawn last (on top)
   for (const p of byMw) {
     const cx = chart.plotLeft + p.plotX, cy = chart.plotTop + p.plotY;
     const color = p.color || depthColor(p.depth);
+    if ((p.mw || 0) < thr) {                       // below the cutoff → faint dot (declutter)
+      ctx.beginPath(); ctx.arc(cx, cy, 2.1, 0, 2 * Math.PI);
+      ctx.fillStyle = color; ctx.globalAlpha = 0.5; ctx.fill(); ctx.globalAlpha = 1;
+      nDot++;
+      continue;
+    }
+    nBall++;
     if (p._bb === undefined) {
       p._bb = null;
       if (p.s != null && p.d != null && p.r != null) { try { p._bb = beachballPaths(p.s, p.d, p.r); } catch (e) { p._bb = null; } }
     }
     drawBeachCanvas(ctx, cx, cy, mwRadiusXS(p.mw), p._bb, color);
   }
+  if (state.linkHoverId != null) {              // linked-hover halo from the map
+    const hp = chart.series[0].points.find((p) => p.id === state.linkHoverId && p.plotX != null);
+    if (hp) {
+      ctx.beginPath(); ctx.arc(chart.plotLeft + hp.plotX, chart.plotTop + hp.plotY, mwRadiusXS(hp.mw) + 5, 0, 2 * Math.PI);
+      ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2.5; ctx.stroke();
+    }
+  }
   ctx.restore();
+  const cnt = document.getElementById("bbCount");
+  if (cnt) cnt.textContent = nBall.toLocaleString() + " beachball" + (nBall === 1 ? "" : "s")
+    + (nDot ? ` · ${nDot.toLocaleString()} as dots` : "");
 }
 
+// What the section's vertical axis can show. Depth is the true cross-section
+// (reversed, V.E. + back-hemisphere reprojection apply); the others plot a
+// per-event variable against along-profile distance (no V.E./reprojection).
+const Y_AXES = {
+  depth:    { field: "depth",      title: "Depth (km)",             reversed: true,  step: 25, hero: "Depth cross-section" },
+  mw:       { field: "mw",         title: "Magnitude (Mw)",         reversed: false, step: 1,  hero: "Magnitude along A–B" },
+  vr:       { field: "vr",         title: "Variance reduction (%)", reversed: false, step: 10, hero: "Variance reduction along A–B" },
+  azgap:    { field: "az_gap",     title: "Azimuthal gap (°)",      reversed: false, step: 30, hero: "Azimuthal gap along A–B" },
+  stations: { field: "n_stations", title: "Station count",          reversed: false, step: 5,  hero: "Station count along A–B" },
+};
+
 function plotCrossSectionHC(events, profile, colorMode) {
-  const maxDepth = niceCeil(Math.max(20, ...events.map((e) => e.depth)), 25);
-  const data = [...events].sort((a, b) => (a.mw || 0) - (b.mw || 0)).map((e) => ({
-    x: e.along, y: e.depth, mw: e.mw, s: e.strike, d: e.dip, r: e.rake,
-    id: e.id, across: e.across, mech: e.mechanism_type, depth: e.depth,
-    vr: e.vr, az_gap: e.az_gap, quality: e.quality, n_stations: e.n_stations,
-    color: sandboxColorOf(e),
-    marker: { radius: Math.max(2.5, mwRadiusXS(e.mw) * 0.55) },
-  }));
-  const beachable = events.filter((e) => e.strike != null).length;
+  const yMode = ($("#xsYAxis") || {}).value || "depth";
+  const ycfg = Y_AXES[yMode] || Y_AXES.depth;
+  const isDepth = yMode === "depth";
+  const reproj = isDepth && SECTION_REPROJECT;
+  const evs = events.filter((e) => e[ycfg.field] != null);     // need the chosen y value
+  const ys = evs.map((e) => +e[ycfg.field]);
+  const yMaxData = Math.max(1, ...ys), yMinData = Math.min(...ys);
+  // nominal data range [lo, hi]; the axis is padded past it (below) so glyphs at
+  // the surface / extremes are never clipped at the plot edge.
+  const hi = isDepth ? niceCeil(Math.max(20, yMaxData), 25)
+    : yMode === "vr" ? 100 : yMode === "azgap" ? 360 : niceCeil(yMaxData, ycfg.step);
+  const lo = yMode === "mw" ? Math.max(0, Math.floor(yMinData)) : 0;
+  // depth colour ramp range is independent of the y-axis
+  const maxDepth = niceCeil(Math.max(20, ...evs.map((e) => e.depth || 0)), 25);
+
+  const data = [...evs].sort((a, b) => (a.mw || 0) - (b.mw || 0)).map((e) => {
+    // s/d/r drive the drawn glyph; on a DEPTH section they are reprojected
+    // (back-hemisphere) angles, otherwise the map-view nodal plane. np1* always
+    // keep the true map-view plane for the tooltip.
+    let s = e.strike, d = e.dip, r = e.rake;
+    if (reproj && e.strike != null && e.dip != null && e.rake != null) {
+      const sr = sectionSdr(e.strike, e.dip, e.rake, profile.ux, profile.uy);
+      s = sr[0]; d = sr[1]; r = sr[2];
+    }
+    return {
+      x: e.along, y: +e[ycfg.field], mw: e.mw, s, d, r,
+      np1s: e.strike, np1d: e.dip, np1r: e.rake,
+      id: e.id, across: e.across, mech: e.mechanism_type, depth: e.depth,
+      vr: e.vr, az_gap: e.az_gap, quality: e.quality, n_stations: e.n_stations,
+      color: sandboxColorOf(e),
+      // Full-size but transparent marker: the canvas paints the beachball on top,
+      // while the marker gives a hit-area that matches the glyph (click/hover).
+      marker: { radius: mwRadiusXS(e.mw), fillColor: "rgba(0,0,0,0)", lineWidth: 0 },
+    };
+  });
+  const beachable = evs.filter((e) => e.strike != null).length;
+
+  const plotW = Math.max(200, (($("#crossSectionPlot") || {}).clientWidth || 900) - 90);
+  const containerH = Math.max(260, ($("#crossSectionPlot") || {}).clientHeight || 460);
+  const pxPerKmX = plotW / profile.length;
+  const fmtVE = (v) => (v >= 1 ? v.toFixed(1) + "×" : "1:" + (1 / v).toFixed(1));
+  const chartCfg = { type: "scatter", zooming: { type: "xy" }, events: { render() { drawXSBeachballs(this); } } };
+  // Pad BOTH ends of the value axis by the largest glyph radius (R px) so a
+  // beachball at 0 km (or the deepest event) is never clipped by the plot edge.
+  const R = mwRadiusXS(Math.max(3, ...evs.map((e) => e.mw || 0))) + 3, D = hi - lo;
+  // For a filled plot, pad = R·D/(H−2R) makes the rendered edge gap exactly R px.
+  const fillPad = (H) => (H > 2 * R + 1 ? (R * D) / (H - 2 * R) : D * 0.06);
+
+  // V.E. only applies to a depth section (km vs km); the factor is ALWAYS reported
+  // so an exaggerated section can never silently mislead. Other axes just fill.
+  let yMin, yMax, subText;
+  if (isDepth) {
+    const veMode = ($("#xsVE") || {}).value || "fill";
+    if (veMode === "fill") {
+      const pad = fillPad(containerH - 70);
+      yMin = lo - pad; yMax = hi + pad;
+      subText = "V.E. ≈ " + fmtVE(((containerH - 70) / (yMax - yMin)) / pxPerKmX);
+    } else {
+      const ve = parseFloat(veMode), pxPerKmY = ve * pxPerKmX, pad = R / pxPerKmY;
+      yMin = lo - pad; yMax = hi + pad;
+      chartCfg.height = Math.round(Math.max(260, Math.min(2800, (yMax - yMin) * pxPerKmY + 70)));
+      subText = "V.E. " + (ve === 1 ? "1:1 (true scale)" : ve + "×");
+    }
+    subText += ` · ±${profile.halfWidth} km swath · ${SECTION_PROJ_LABEL}`;
+  } else {
+    const pad = fillPad(containerH - 70);
+    yMin = lo - pad; yMax = hi + pad;
+    subText = `${beachable.toLocaleString()} mechanisms · ±${profile.halfWidth} km swath · map-view (lower-hemisphere) mechanisms`;
+  }
+
+  const labStyle = { color: "#cfd6df", fontWeight: "700", fontSize: "13px" };
   mountChart({
-    chart: { type: "scatter", height: HC_H_XS, zooming: { type: "xy" }, events: { render() { drawXSBeachballs(this); } } },
-    title: { text: "Depth cross-section", margin: 6 },
-    subtitle: { text: `A (left) → B (right) · ${beachable.toLocaleString()} focal mechanisms · ±${profile.halfWidth} km swath · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
-    xAxis: { min: 0, max: profile.length, title: { text: "Distance along profile A–B (km)" }, gridLineWidth: 1 },
-    yAxis: { min: 0, max: maxDepth, reversed: true, title: { text: "Depth (km)" }, gridLineWidth: 1 },
+    chart: chartCfg,
+    _keepSubtitle: true,
+    subtitle: { text: subText, style: { fontSize: "11px" } },
+    xAxis: { min: 0, max: profile.length, title: { text: "Distance along profile A–B (km)" }, gridLineWidth: 1,
+      plotLines: [
+        { value: 0, color: "rgba(255,255,255,.30)", width: 1, zIndex: 5, label: { text: "A", align: "left", x: 4, y: 16, style: labStyle } },
+        { value: profile.length, color: "rgba(255,255,255,.30)", width: 1, zIndex: 5, label: { text: "B", align: "right", x: -4, y: 16, style: labStyle } },
+      ] },
+    yAxis: { min: yMin, max: yMax, reversed: ycfg.reversed, startOnTick: false, endOnTick: false, title: { text: ycfg.title }, gridLineWidth: 1 },
     legend: { enabled: false },
     tooltip: {
       pointFormatter() {
@@ -1203,11 +1380,25 @@ function plotCrossSectionHC(events, profile, colorMode) {
           ttRow("Along profile", Math.round(this.x) + " km") +
           ttRow("Off profile", Math.round(this.across) + " km") +
           ttRow("Mechanism", this.mech || "—") +
-          (this.s != null ? ttRow("NP1 s/d/r", `${Math.round(this.s)} / ${Math.round(this.d)} / ${Math.round(this.r)}`) : "");
+          (this.np1s != null ? ttRow("NP1 s/d/r", `${Math.round(this.np1s)} / ${Math.round(this.np1d)} / ${Math.round(this.np1r)}`) : "") +
+          `<br><span style="color:#6b7682;font-size:11px">click to open event</span>`;
       },
     },
+    plotOptions: { scatter: { cursor: "pointer", point: { events: {
+      click() { if (this.id) navigate(`#/event/${this.id}`); },
+      mouseOver() { setLinkHover(this.id, "section"); },
+      mouseOut() { setLinkHover(null, "section"); },
+    } } } },
     series: [{ name: "Hypocentres", data, marker: { fillOpacity: 0.5, lineWidth: 0, states: { hover: { lineWidthPlus: 0, radiusPlus: 2 } } } }],
   });
+  renderColorLegend(maxDepth);
+  $("#sandboxTitle").textContent = ycfg.hero;   // heading reflects the chosen axis
+}
+
+// V.E. only makes sense for a depth section; hide it for the other axes.
+function syncYAxisControls() {
+  const ve = $("#veRow");
+  if (ve) ve.style.display = (($("#xsYAxis") || {}).value || "depth") === "depth" ? "" : "none";
 }
 
 // ---- Depth distribution histogram ---------------------------------------- //
@@ -1221,7 +1412,7 @@ function plotDepthHistogram(events) {
   const data = counts.map((c, i) => [i * binW + binW / 2, c]);
   const sorted = [...depths].sort((a, b) => a - b); const med = sorted[sorted.length >> 1];
   mountChart({
-    chart: { type: "column", height: HC_H },
+    chart: { type: "column" },
     title: { text: "Depth distribution" },
     subtitle: { text: `${depths.length.toLocaleString()} events · ${binW} km bins` },
     xAxis: { min: 0, max: maxD, title: { text: "Focal depth (km)" }, plotLines: [{ value: med, color: "#e3a92f", dashStyle: "Dash", width: 1.6, zIndex: 5, label: { text: `median ${fmtInt(med)} km`, style: { color: "#e3a92f" } } }] },
@@ -1266,7 +1457,7 @@ function plotMagFreq(events) {
   }
   const lineN = (m) => Math.pow(10, aval - b * m);
   mountChart({
-    chart: { height: HC_H, zooming: { type: "xy" } },
+    chart: { zooming: { type: "xy" } },
     title: { text: "Gutenberg–Richter (cumulative)" },
     subtitle: { text: `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · a = ${aval.toFixed(2)} · Mc = ${Mc.toFixed(1)} · N≥Mc = ${above.length.toLocaleString()}` },
     xAxis: { title: { text: "Magnitude (Mw)" }, plotLines: [{ value: Mc, color: "#46b96b", dashStyle: "Dash", width: 1.4, zIndex: 4, label: { text: `Mc ${Mc.toFixed(1)}`, style: { color: "#46b96b" } } }] },
@@ -1292,7 +1483,7 @@ function plotMagTime(events, colorMode) {
   const data = pts.map((e) => ({ x: e.epoch * 1000, y: e.mw, id: e.id, depth: e.depth, mech: e.mechanism_type,
     color: sandboxColorOf(e), marker: { radius: mwRadius(e.mw) } }));
   mountChart({
-    chart: { type: "scatter", height: HC_H, zooming: { type: "xy" } },
+    chart: { type: "scatter", zooming: { type: "xy" } },
     title: { text: "Magnitude vs time" },
     subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
     xAxis: { type: "datetime", title: { text: "Year" } },
@@ -1304,8 +1495,10 @@ function plotMagTime(events, colorMode) {
         ttRow("Date", Highcharts.dateFormat("%e %b %Y", this.x)) +
         (this.mech ? ttRow("Mechanism", this.mech) : "");
     } },
+    plotOptions: { scatter: { cursor: "pointer", point: { events: { click() { if (this.id) navigate(`#/event/${this.id}`); } } } } },
     series: [{ name: "Events", data, marker: { symbol: "circle", fillOpacity: 0.7, lineWidth: 0.4, lineColor: "#05070a" } }],
   });
+  renderColorLegend(Math.max(20, ...pts.map((e) => e.depth || 0)));
   return `${pts.length.toLocaleString()} events`;
 }
 
@@ -1314,7 +1507,7 @@ function plotCumulative(events) {
   const ev = events.filter((e) => e.epoch != null).sort((a, b) => a.epoch - b.epoch);
   const data = ev.map((e, i) => [e.epoch * 1000, i + 1]);
   mountChart({
-    chart: { type: "area", height: HC_H, zooming: { type: "x" } },
+    chart: { type: "area", zooming: { type: "x" } },
     title: { text: "Cumulative number of events" },
     subtitle: { text: `${ev.length.toLocaleString()} events · slope = seismicity rate` },
     xAxis: { type: "datetime", title: { text: "Time" } },
@@ -1335,7 +1528,7 @@ function plotDepthMag(events, colorMode) {
   const data = pts.map((e) => ({ x: e.mw, y: e.depth, id: e.id, mech: e.mechanism_type,
     color: sandboxColorOf(e) }));
   mountChart({
-    chart: { type: "scatter", height: HC_H, zooming: { type: "xy" } },
+    chart: { type: "scatter", zooming: { type: "xy" } },
     title: { text: "Depth vs magnitude" },
     subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
     xAxis: { title: { text: "Magnitude (Mw)" } },
@@ -1345,8 +1538,10 @@ function plotDepthMag(events, colorMode) {
       return ttHead(this.id) + ttRow("Magnitude", "Mw " + this.x.toFixed(1)) +
         ttRow("Depth", Math.round(this.y) + " km") + (this.mech ? ttRow("Mechanism", this.mech) : "");
     } },
+    plotOptions: { scatter: { cursor: "pointer", point: { events: { click() { if (this.id) navigate(`#/event/${this.id}`); } } } } },
     series: [{ name: "Events", data, marker: { radius: 3.3, symbol: "circle", fillOpacity: 0.6, lineWidth: 0 } }],
   });
+  renderColorLegend(Math.max(20, ...pts.map((e) => e.depth || 0)));
   return `${pts.length.toLocaleString()} events`;
 }
 
@@ -1358,7 +1553,7 @@ function plotMechBreakdown(events) {
   for (const m in counts) if (!cats.includes(m)) cats.push(m);
   const data = cats.map((m) => ({ name: m, y: counts[m], color: mechColor(m) }));
   mountChart({
-    chart: { type: "column", height: HC_H },
+    chart: { type: "column" },
     title: { text: "Mechanism breakdown" },
     subtitle: { text: `${events.length.toLocaleString()} events` },
     xAxis: { type: "category", title: { text: null }, labels: { rotation: -25, style: { fontSize: "11px" } } },
@@ -1474,8 +1669,8 @@ function renderProfileMap(profile, selected, allFeatures, colorMode) {
 
   const endpoint = (latlng, label, latId, lonId) => {
     const mk = L.marker(latlng, {
-      icon: L.divIcon({ className: "profile-endpoint", html: label, iconSize: [22, 22], iconAnchor: [11, 11] }),
-      draggable: true,
+      icon: L.divIcon({ className: "profile-endpoint", html: label, iconSize: [24, 24], iconAnchor: [12, 12] }),
+      draggable: true, keyboard: true,
     }).addTo(layer);
     mk.bindTooltip("Drag to move", { direction: "top" });
     mk.on("dragend", () => {
@@ -1488,20 +1683,22 @@ function renderProfileMap(profile, selected, allFeatures, colorMode) {
   endpoint([profile.a.lat, profile.a.lon], "A", "#profileALat", "#profileALon");
   endpoint([profile.b.lat, profile.b.lon], "B", "#profileBLat", "#profileBLon");
 
+  // Index epicentre markers by event id so the section can highlight them (and
+  // vice-versa) — bidirectional linked hover (coordinated-views brushing).
+  state.profileMarkers = {};
+  state._mapHi = null;   // previous markers were just cleared
   for (const ev of selected) {
-    const color = colorMode === "mech" ? mechColor(ev.mechanism_type) : depthColor(ev.depth);
+    const color = sandboxColorOf(ev);                  // unified with the section encoding
     const radius = Math.max(3.5, Math.min(9, 3.5 + ((ev.mw || 3.5) - 3) * 1.7));
-    L.circleMarker([ev.lat, ev.lon], {
-      radius,
-      color: "#071018",
-      weight: 0.8,
-      fillColor: color,
-      fillOpacity: 0.86,
+    const mk = L.circleMarker([ev.lat, ev.lon], {
+      radius, color: "#071018", weight: 0.8, fillColor: color, fillOpacity: 0.86,
     }).bindTooltip(eventTooltip(ev, `${fmt(ev.along, 0)} km along, ${fmt(ev.across, 1)} km off`), {
-      sticky: true,
-      className: "profile-tooltip",
-      direction: "top",
+      sticky: true, className: "profile-tooltip", direction: "top",
     }).addTo(layer);
+    mk._baseRadius = radius;
+    mk.on("mouseover", () => setLinkHover(ev.id, "map"));
+    mk.on("mouseout", () => setLinkHover(null, "map"));
+    state.profileMarkers[ev.id] = mk;
   }
 
   state.profileBounds = profileBounds(profile, selected);
@@ -1515,12 +1712,6 @@ function renderProfileMap(profile, selected, allFeatures, colorMode) {
   }, 30);
 }
 
-const SANDBOX_TITLES = {
-  "cross-section": "Depth cross-section",
-  "depth-hist": "Depth distribution",
-  "mag-freq": "Magnitude–frequency (Gutenberg–Richter)",
-  "mag-time": "Magnitude vs time",
-};
 const sandboxColorMode = () => $("#sandboxColor").value;
 
 function syncSandboxControls() {
@@ -1528,9 +1719,15 @@ function syncSandboxControls() {
   const isXS = type === "cross-section";
   $("#crossSectionControls").style.display = isXS ? "" : "none";
   $("#profileMapCard").style.display = isXS ? "" : "none";
-  // colour applies to the cross-section and the mag–time scatter only
+  // Colour-by lives in the toolbar next to the legend it drives; show it only on
+  // the plots where colour actually encodes something.
   $("#colorGroup").style.display = (isXS || type === "mag-time" || type === "depth-mag") ? "" : "none";
-  $("#sandboxTitle").textContent = SANDBOX_TITLES[type] || "Sandbox";
+  if (isXS) syncYAxisControls();
+  // Title is derived from the selected option (minus its parenthetical) so the
+  // toolbar heading can never drift from the plot list — it is the single source
+  // of truth now that the on-chart Highcharts titles are dropped.
+  const opt = $("#sandboxPlotType").selectedOptions[0];
+  $("#sandboxTitle").textContent = (opt ? opt.textContent : "Sandbox").replace(/\s*\(.*\)\s*$/, "");
 }
 
 async function renderSandbox() {
@@ -1588,10 +1785,18 @@ function renderCrossSection(data) {
       `0 of ${data.features.length.toLocaleString()} events inside ±${profile.halfWidth} km`);
     return;
   }
+  state._xs = { events, profile };   // cache for width-only re-plots (resize)
   plotCrossSectionHC(events, profile, colour);
+  // swath + V.E. live in the on-chart subtitle; the toolbar carries the counts
   $("#crossSectionSummary").textContent =
-    `${events.length.toLocaleString()} of ${data.features.length.toLocaleString()} events · ` +
-    `${fmt(profile.length, 0)} km profile · ±${profile.halfWidth} km swath`;
+    `${events.length.toLocaleString()} of ${data.features.length.toLocaleString()} events · ${fmt(profile.length, 0)} km A–B profile`;
+}
+
+// Re-plot the section only (recomputes width-dependent V.E.) without refetching
+// the catalogue or refitting the Leaflet map — used on window resize.
+function replotCrossSection() {
+  const c = state._xs;
+  if (c && c.events && c.events.length) plotCrossSectionHC(c.events, c.profile, sandboxColorMode());
 }
 
 function profileFromMap() {
@@ -1631,9 +1836,30 @@ function wireSandbox() {
     $("#profileBLat").value = aLat; $("#profileBLon").value = aLon;
     drawSandboxPlot();
   });
+  $("#resetProfile").addEventListener("click", () => {
+    $("#profileALat").value = "-43.7"; $("#profileALon").value = "170.4";
+    $("#profileBLat").value = "-36.2"; $("#profileBLon").value = "178.8";
+    $("#profileWidth").value = "60"; $("#profileWidthVal").textContent = "60";
+    drawSandboxPlot();
+  });
   for (const id of ["#profileALat", "#profileALon", "#profileBLat", "#profileBLon"])
     $(id).addEventListener("change", drawSandboxPlot);
   $("#sandboxColor").addEventListener("change", drawSandboxPlot);
+  // Density controls — beachball threshold + size just repaint the canvas (cheap).
+  $("#bbThresh").addEventListener("input", (e) => { $("#bbThreshVal").textContent = (+e.target.value).toFixed(1); redrawBeachballs(); });
+  $("#bbSize").addEventListener("input", (e) => {
+    $("#bbSizeVal").textContent = (+e.target.value).toFixed(1);
+    const ch = state.sandboxChart;
+    if (ch && $("#sandboxPlotType").value === "cross-section")
+      ch.series[0].points.forEach((p) => { if (p.graphic) p.graphic.attr({ r: mwRadiusXS(p.mw) }); });   // keep hit-area in sync
+    redrawBeachballs();
+  });
+  $("#xsVE").addEventListener("change", drawSandboxPlot);
+  $("#xsYAxis").addEventListener("change", () => {
+    syncYAxisControls();
+    if (state._xs && state._xs.events) replotCrossSection();   // same data, new axis — no refetch
+    else drawSandboxPlot();
+  });
   $("#fitProfileMap").addEventListener("click", () => {
     if (state.profileMap && state.profileBounds && state.profileBounds.isValid()) {
       state.profileMap.fitBounds(state.profileBounds.pad(0.08), { animate: false });
@@ -1644,22 +1870,83 @@ function wireSandbox() {
     const card = $("#profileMapCard");
     const collapsed = card.classList.toggle("collapsed");
     $("#toggleProfileMap").setAttribute("aria-expanded", String(!collapsed));
-    if (!collapsed && state.profileMap) setTimeout(() => state.profileMap.invalidateSize(), 80);
+    // The hero plot card grows/shrinks when the inset collapses → reflow the chart
+    // (and the Leaflet map when re-expanding).
+    setTimeout(() => {
+      if (!collapsed && state.profileMap) state.profileMap.invalidateSize();
+      if (state.sandboxChart) state.sandboxChart.reflow();
+    }, 90);
   });
   // Visible export bar.
   for (const b of $$("#sandboxExport .exp-btn"))
     b.addEventListener("click", () => sandboxExport(b.dataset.export));
 }
 
+function downloadBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+// The cross-section stashes the full scientific record on each point; Highcharts'
+// getDataRows/downloadCSV only emit the x/y axes, so build the export ourselves.
+function crossSectionRows(chart) {
+  const r1 = (v) => (v == null ? "" : Math.round(v));
+  return chart.series[0].points.map((p) => ({
+    event_id: p.id, mw: p.mw, depth_km: r1(p.depth), along_km: r1(p.x), across_km: r1(p.across),
+    strike: r1(p.np1s), dip: r1(p.np1d), rake: r1(p.np1r), mechanism: p.mech || "",
+    variance_reduction: p.vr ?? "", az_gap: r1(p.az_gap), quality: p.quality || "", n_stations: p.n_stations ?? "",
+  }));
+}
+function rowsToCSV(rows) {
+  if (!rows.length) return "";
+  const cols = Object.keys(rows[0]);
+  const cell = (v) => (v == null ? "" : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+  return [cols.join(","), ...rows.map((r) => cols.map((c) => cell(r[c])).join(","))].join("\n");
+}
+
+// Beachballs live on a sibling <canvas>, which Highcharts' SVG export never sees.
+// Composite the chart SVG and the beachball canvas into one faithful image.
+function exportCrossSectionImage(chart, type, ext) {
+  if (!chart.bbCanvas) { try { drawXSBeachballs(chart); } catch (e) { /* fall back to SVG only */ } }
+  const w = chart.chartWidth, h = chart.chartHeight, bb = chart.bbCanvas;
+  let svg = chart.getSVGForExport ? chart.getSVGForExport() : chart.getSVG();
+  if (type === "image/svg+xml") {
+    if (bb) {
+      if (!/xmlns:xlink/.test(svg)) svg = svg.replace("<svg ", '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ');
+      const img = `<image x="0" y="0" width="${w}" height="${h}" preserveAspectRatio="none" xlink:href="${bb.toDataURL("image/png")}"/>`;
+      svg = svg.replace(/<\/svg>\s*$/, img + "</svg>");
+    }
+    downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), "cross-section.svg");
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }));
+  const im = new Image();
+  im.onload = () => {
+    const scale = 2, c = document.createElement("canvas");
+    c.width = w * scale; c.height = h * scale;
+    const ctx = c.getContext("2d"); ctx.scale(scale, scale);
+    if (type === "image/jpeg") { ctx.fillStyle = "#0e1116"; ctx.fillRect(0, 0, w, h); }
+    ctx.drawImage(im, 0, 0, w, h);
+    if (bb) ctx.drawImage(bb, 0, 0, w, h);
+    c.toBlob((b) => { downloadBlob(b, "cross-section." + ext); URL.revokeObjectURL(url); }, type, 0.95);
+  };
+  im.onerror = () => { URL.revokeObjectURL(url); toast("Image export failed"); };
+  im.src = url;
+}
+
 function sandboxExport(kind) {
   const c = state.sandboxChart;
   if (!c) { toast("No plot to export yet"); return; }
+  // Cross-section always uses the canvas-compositing exporter so the beachballs
+  // are included (Highcharts' own SVG export never sees the canvas overlay).
+  const isXS = $("#sandboxPlotType").value === "cross-section";
   try {
-    if (kind === "png") c.exportChartLocal({ type: "image/png", scale: 2 });
-    else if (kind === "jpeg") c.exportChartLocal({ type: "image/jpeg", scale: 2 });
-    else if (kind === "svg") c.exportChartLocal({ type: "image/svg+xml" });
-    else if (kind === "csv") c.downloadCSV();
-    else if (kind === "json") downloadSandboxJSON(c);
+    if (kind === "png") isXS ? exportCrossSectionImage(c, "image/png", "png") : c.exportChartLocal({ type: "image/png", scale: 2 });
+    else if (kind === "jpeg") isXS ? exportCrossSectionImage(c, "image/jpeg", "jpg") : c.exportChartLocal({ type: "image/jpeg", scale: 2 });
+    else if (kind === "svg") isXS ? exportCrossSectionImage(c, "image/svg+xml", "svg") : c.exportChartLocal({ type: "image/svg+xml" });
+    else if (kind === "csv") isXS ? downloadBlob(new Blob([rowsToCSV(crossSectionRows(c))], { type: "text/csv;charset=utf-8" }), "cross-section.csv") : c.downloadCSV();
+    else if (kind === "json") isXS ? downloadBlob(new Blob([JSON.stringify(crossSectionRows(c), null, 2)], { type: "application/json" }), "cross-section.json") : downloadSandboxJSON(c);
   } catch (e) { toast("Export failed: " + e.message); }
 }
 
@@ -1750,6 +2037,9 @@ async function init() {
   safe(wireResizers);
   window.addEventListener("hashchange", route);   // navigation must work regardless
   safe(route);                                     // applies shared filter state from the URL
-  safe(refresh);
+  // Browse data backs the map under every view; on a deep link to a non-browse
+  // view, defer it so the routed view (detail/sandbox/compare) gets the server first.
+  if (isBrowseHash(location.hash)) safe(refresh);
+  else setTimeout(() => safe(refresh), 350);
 }
 init();

@@ -165,58 +165,98 @@
 
     <!-- ===================== SANDBOX ===================== -->
     <section id="view-sandbox" class="view" hidden>
-      <aside class="sandbox-controls">
-        <div class="filt-head">
-          <div>
-            <h2>Sandbox</h2>
-            <span id="sandboxFilterCount" class="filter-count">Current catalogue filters</span>
+  <!-- LEFT RAIL: grouped controls + sticky Colour-by footer -->
+  <aside class="sandbox-controls">
+    <div class="filt-head">
+      <div>
+        <h2>Sandbox</h2>
+        <span id="sandboxFilterCount" class="filter-count">Current catalogue filters</span>
+      </div>
+    </div>
+
+    <div class="sandbox-rail-scroll">
+      <div class="filt-group">
+        <label class="filt-label" for="sandboxPlotType">Plot</label>
+        <select id="sandboxPlotType" class="control-input">
+          <option value="cross-section">Depth cross-section (beachballs)</option>
+          <option value="depth-hist">Depth distribution</option>
+          <option value="mag-freq">Magnitude–frequency (b-value)</option>
+          <option value="mag-time">Magnitude vs time</option>
+          <option value="cumulative">Cumulative seismicity rate</option>
+          <option value="depth-mag">Depth vs magnitude</option>
+          <option value="mech-breakdown">Mechanism breakdown</option>
+        </select>
+      </div>
+
+      <div id="crossSectionControls">
+        <div class="filt-group">
+          <label class="filt-label" for="xsYAxis">Vertical axis</label>
+          <select id="xsYAxis" class="control-input" data-tooltip="What the section's vertical axis shows. Depth is the true cross-section (reprojected beachballs); the others plot the variable against along-profile distance.">
+            <option value="depth">Depth (km)</option>
+            <option value="mw">Magnitude (Mw)</option>
+            <option value="vr">Variance reduction (%)</option>
+            <option value="azgap">Azimuthal gap (°)</option>
+            <option value="stations">Station count</option>
+          </select>
+        </div>
+        <div class="filt-group">
+          <label class="filt-label">Profile geometry</label>
+          <div class="rail-sub">
+            <div class="coord-grid">
+              <label>Lat A <input id="profileALat" class="control-input" type="number" value="-43.7" step="0.01" /></label>
+              <label>Lon A <input id="profileALon" class="control-input" type="number" value="170.4" step="0.01" /></label>
+            </div>
+            <div class="coord-grid">
+              <label>Lat B <input id="profileBLat" class="control-input" type="number" value="-36.2" step="0.01" /></label>
+              <label>Lon B <input id="profileBLon" class="control-input" type="number" value="178.8" step="0.01" /></label>
+            </div>
+            <label class="filt-label tight" for="profileWidth">Half-width: <span id="profileWidthVal">60</span> km</label>
+            <input id="profileWidth" type="range" min="5" max="500" value="60" step="5" />
+            <div class="sandbox-actions">
+              <button id="drawProfile" class="btn btn-accent" data-tooltip="Then click two points on the profile map to set A and B.">✎ Draw A–B on map</button>
+              <div class="action-pair">
+                <button id="profileFromMap" class="btn" data-tooltip="Set A and B from the current Browse map bounds.">Use map diagonal</button>
+                <button id="swapProfile" class="btn" data-tooltip="Swap the A and B endpoints.">Swap A↔B</button>
+              </div>
+              <button id="resetProfile" class="btn btn-ghost" data-tooltip="Restore the default South Island → East Cape profile.">Reset A–B</button>
+            </div>
           </div>
         </div>
 
         <div class="filt-group">
-          <label class="filt-label" for="sandboxPlotType">Plot</label>
-          <select id="sandboxPlotType" class="control-input">
-            <option value="cross-section">Depth cross-section (beachballs)</option>
-            <option value="depth-hist">Depth distribution</option>
-            <option value="mag-freq">Magnitude–frequency (b-value)</option>
-            <option value="mag-time">Magnitude vs time</option>
-            <option value="cumulative">Cumulative seismicity rate</option>
-            <option value="depth-mag">Depth vs magnitude</option>
-            <option value="mech-breakdown">Mechanism breakdown</option>
-          </select>
-        </div>
-
-        <div id="crossSectionControls">
-          <div class="filt-group">
-            <label class="filt-label">Profile A</label>
-            <div class="coord-grid">
-              <label>Lat <input id="profileALat" class="control-input" type="number" value="-43.7" step="0.01" /></label>
-              <label>Lon <input id="profileALon" class="control-input" type="number" value="170.4" step="0.01" /></label>
+          <label class="filt-label">Beachballs</label>
+          <div class="rail-sub">
+            <label class="filt-label tight" for="bbThresh">Mw ≥ <span id="bbThreshVal">0</span> <span class="hint">(smaller as dots)</span></label>
+            <input id="bbThresh" type="range" min="0" max="7" value="0" step="0.5" />
+            <label class="filt-label tight" for="bbSize">Size: <span id="bbSizeVal">1.0</span>×</label>
+            <input id="bbSize" type="range" min="0.5" max="2.5" value="1" step="0.1" />
+            <div id="veRow">
+              <label class="filt-label tight" for="xsVE">Vertical exaggeration</label>
+              <select id="xsVE" class="control-input" data-tooltip="Fill = scale to the card (fast scanning); 1:1 = true isometric scale (no exaggeration); 2×/5× = depth axis stretched. The factor is always shown in the section subtitle.">
+                <option value="fill">Fill card</option>
+                <option value="1">1 : 1 (true)</option>
+                <option value="2">2× depth</option>
+                <option value="5">5× depth</option>
+              </select>
             </div>
-          </div>
-
-          <div class="filt-group">
-            <label class="filt-label">Profile B</label>
-            <div class="coord-grid">
-              <label>Lat <input id="profileBLat" class="control-input" type="number" value="-36.2" step="0.01" /></label>
-              <label>Lon <input id="profileBLon" class="control-input" type="number" value="178.8" step="0.01" /></label>
-            </div>
-          </div>
-
-          <div class="filt-group">
-            <label class="filt-label" for="profileWidth">Half-width: <span id="profileWidthVal">60</span> km</label>
-            <input id="profileWidth" type="range" min="5" max="500" value="60" step="5" />
-          </div>
-
-          <div class="sandbox-actions">
-            <button id="drawProfile" class="btn btn-accent" data-tooltip="Then click two points on the profile map to set A and B.">✎ Draw A–B on map</button>
-            <button id="profileFromMap" class="btn" data-tooltip="Set A and B from the current Browse map bounds.">Use map diagonal</button>
-            <button id="swapProfile" class="btn" data-tooltip="Swap the A and B endpoints.">Swap A↔B</button>
+            <div id="bbCount" class="hint bb-count"></div>
           </div>
         </div>
+      </div>
+    </div>
 
-        <div class="filt-group" id="colorGroup">
-          <label class="filt-label" for="sandboxColor">Colour by</label>
+  </aside>
+
+  <!-- RIGHT: plan-above-section workspace shell (map over section, shared distance axis) -->
+  <div class="sandbox-main">
+    <header class="sandbox-toolbar">
+      <div class="tb-title">
+        <h1 id="sandboxTitle">Depth cross-section</h1>
+        <span id="crossSectionSummary" aria-live="polite">No plot yet</span>
+      </div>
+      <div class="toolbar-right">
+        <div class="tb-colour" id="colorGroup">
+          <label for="sandboxColor">Colour</label>
           <select id="sandboxColor" class="control-input">
             <option value="depth">Depth</option>
             <option value="mech">Mechanism</option>
@@ -227,41 +267,42 @@
             <option value="quality">Quality label</option>
           </select>
         </div>
-      </aside>
-
-      <div class="sandbox-main">
-        <div class="sandbox-head">
-          <div>
-            <h1 id="sandboxTitle">Depth cross-section</h1>
-            <span id="crossSectionSummary">No plot yet</span>
-          </div>
-          <div class="sandbox-export" id="sandboxExport">
-            <span class="export-label">Export</span>
-            <button class="exp-btn img" data-export="png" type="button">PNG</button>
-            <button class="exp-btn img" data-export="jpeg" type="button">JPEG</button>
-            <button class="exp-btn img" data-export="svg" type="button">SVG</button>
-            <button class="exp-btn data" data-export="csv" type="button">CSV</button>
-            <button class="exp-btn data" data-export="json" type="button">JSON</button>
-          </div>
-        </div>
-        <div class="sandbox-card" id="profileMapCard">
-          <div class="sandbox-card-head">
-            <button id="toggleProfileMap" class="card-toggle" type="button" aria-expanded="true" data-tooltip="Collapse / expand the profile map">
-              <span class="chevron" aria-hidden="true">▾</span>
-              <span>
-                <span style="display:block;font-weight:600;color:var(--text)">Profile map</span>
-                <span id="profileMapSummary" style="font-size:12px;color:var(--muted)">Draw or set an A–B profile</span>
-              </span>
-            </button>
-            <button id="fitProfileMap" class="btn" data-tooltip="Fit the map to the profile swath and included events.">Fit profile</button>
-          </div>
-          <div id="profileMap" class="profile-map"></div>
-        </div>
-        <div class="sandbox-card plot-card">
-          <div id="crossSectionPlot" class="cross-plot empty">No plot yet</div>
+        <div class="sandbox-export" id="sandboxExport">
+          <span class="export-label">Export</span>
+          <button class="exp-btn img" data-export="png" type="button">PNG</button>
+          <button class="exp-btn img" data-export="jpeg" type="button">JPEG</button>
+          <button class="exp-btn img" data-export="svg" type="button">SVG</button>
+          <span class="exp-divider" aria-hidden="true"></span>
+          <button class="exp-btn data" data-export="csv" type="button">CSV</button>
+          <button class="exp-btn data" data-export="json" type="button">JSON</button>
         </div>
       </div>
-    </section>
+    </header>
+
+    <div class="sandbox-body">
+      <!-- PLAN MAP on top (draw A–B); collapsible to a locator strip -->
+      <div class="sandbox-card inset" id="profileMapCard">
+        <div class="sandbox-card-head">
+          <button id="toggleProfileMap" class="card-toggle" type="button" aria-expanded="true" data-tooltip="Collapse / expand the profile map">
+            <span class="chevron" aria-hidden="true">▾</span>
+            <span>
+              <span class="ch-title">Profile map</span>
+              <span id="profileMapSummary">Draw or set an A–B profile</span>
+            </span>
+          </button>
+          <button id="fitProfileMap" class="btn" data-tooltip="Fit the map to the profile swath and included events.">Fit</button>
+        </div>
+        <div id="profileMap" class="profile-map"></div>
+      </div>
+
+      <!-- DEPTH SECTION below, sharing the along-profile distance axis -->
+      <div class="sandbox-card plot-card">
+        <div id="xsLegend" class="xs-legend" hidden></div>
+        <div id="crossSectionPlot" class="cross-plot empty">No plot yet</div>
+      </div>
+    </div>
+  </div>
+</section>
   </main>
 
   <div id="toast" class="toast" hidden></div>
@@ -272,6 +313,7 @@
   <script src="/static/vendor/highcharts-exporting.js"></script>
   <script src="/static/vendor/highcharts-offline-exporting.js"></script>
   <script src="/static/vendor/highcharts-export-data.js"></script>
+  <script src="/static/vendor/highcharts-accessibility.js"></script>
   <script src="/static/beachball.js"></script>
   <script src="/static/app.js"></script>
 </body>

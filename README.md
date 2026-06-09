@@ -34,11 +34,15 @@ SQLite index for fast search/faceting, and serves three surfaces:
   Colour by **depth, mechanism, magnitude, variance reduction, azimuthal gap,
   station count or quality**; rich tooltips; and an **Export bar** to download
   each figure (**PNG / JPEG / SVG**) and its data (**CSV / JSON**) — all
-  client-side, nothing leaves the browser. Filter sections and the profile map
-  are collapsible. (Highcharts is vendored locally; free for non-commercial use —
-  swap in an open library if this becomes a commercial deployment. Cross-section
-  beachballs are a fast canvas overlay, so they show in the live view but not in
-  the image export, which renders the hypocentre scatter.)
+  client-side, nothing leaves the browser. Colour by depth/Mw/VR/az-gap/… shows a
+  matching **colour key**; a **Mw cutoff** thins dense sections (small events drop
+  to dots, larger ones stay beachballs) with a live count; click any event to open
+  it. The profile map is collapsible. (Highcharts is vendored locally; free for
+  non-commercial use — swap in an open library if this becomes a commercial
+  deployment. Cross-section beachballs are a fast canvas overlay that is
+  **composited into the PNG/JPEG/SVG export**, so the exported figure matches the
+  live view; CSV/JSON export carries the full per-event record — id, Mw, depth,
+  along/across-profile distance, strike/dip/rake, VR, az-gap, quality, stations.)
 
 The whole thing is one Python process — no Node build step, no external
 services. The frontend is vanilla JS + Leaflet (vendored locally).
