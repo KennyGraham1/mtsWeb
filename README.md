@@ -24,6 +24,21 @@ SQLite index for fast search/faceting, and serves three surfaces:
 * **Compare / export** — multi-solution agreement (Kagan angle, depth & Mw
   deltas), pairwise Kagan matrix, and bulk export in **QuakeML / CSV / GeoJSON /
   NDK** with per-event permalinks.
+* **Sandbox** — interactive analysis plots (**Highcharts**, zoom/tooltips,
+  copyable SVG) over the currently-filtered catalogue: a **depth cross-section
+  rendered as focal-mechanism beachballs** whose A–B profile you **draw directly
+  on a map** (or drag the endpoints) with an adjustable swath half-width; a
+  **depth distribution**; a **Gutenberg–Richter** plot with **b-value** (Aki MLE,
+  Shi & Bolt error, max-curvature Mc); **magnitude vs time**; **cumulative
+  seismicity rate**; **depth vs magnitude**; and a **mechanism breakdown**.
+  Colour by **depth, mechanism, magnitude, variance reduction, azimuthal gap,
+  station count or quality**; rich tooltips; and an **Export bar** to download
+  each figure (**PNG / JPEG / SVG**) and its data (**CSV / JSON**) — all
+  client-side, nothing leaves the browser. Filter sections and the profile map
+  are collapsible. (Highcharts is vendored locally; free for non-commercial use —
+  swap in an open library if this becomes a commercial deployment. Cross-section
+  beachballs are a fast canvas overlay, so they show in the live view but not in
+  the image export, which renders the hypocentre scatter.)
 
 The whole thing is one Python process — no Node build step, no external
 services. The frontend is vanilla JS + Leaflet (vendored locally).

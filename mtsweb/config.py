@@ -39,3 +39,15 @@ ASSET_DENYLIST = {".env"}
 def event_dir(event_id: str) -> Path:
     """Absolute path to a single event's output directory."""
     return DATA_ROOT / event_id
+
+
+# --- Quality-control thresholds ---------------------------------------------
+# A solution must meet ALL hard criteria below to "pass" QC. Failing solutions
+# are filtered out of the app by default (a "Show QC-failed" toggle reveals them;
+# nothing is ever deleted). Defaults are research/literature-backed; override any
+# via environment variable to tune strictness without touching code or the index.
+QC_MAX_MW = float(os.environ.get("MTS_QC_MAX_MW", "8.0"))          # physical plausibility
+QC_MIN_STATIONS = int(os.environ.get("MTS_QC_MIN_STATIONS", "8"))  # few-station = overfit
+QC_MIN_VR = float(os.environ.get("MTS_QC_MIN_VR", "40"))           # fit quality (VR>=0.4)
+QC_MAX_AZGAP = float(os.environ.get("MTS_QC_MAX_AZGAP", "180"))    # azimuthal coverage
+QC_LOW_DC = float(os.environ.get("MTS_QC_LOW_DC", "30"))           # advisory flag only (CLVD)

@@ -19,7 +19,7 @@ from fastapi.responses import (FileResponse, HTMLResponse, JSONResponse,
                                PlainTextResponse)
 from fastapi.staticfiles import StaticFiles
 
-from . import config, db, export
+from . import config, db, export, qc
 from .geometry import solution_deltas
 
 app = FastAPI(title="MTS Solution Viewer", version="0.1.0")
@@ -39,6 +39,7 @@ SORT_FIELDS = {"time": "origin_epoch", "mw": "mw", "depth": "depth_km",
 # Compact column set for the map's GeoJSON — only what the beachball layer needs.
 MAP_COLUMNS = ["event_id", "latitude", "longitude", "depth_km", "mw",
                "mechanism_type", "origin_time", "n_stations",
+               "quality_label", "variance_reduction", "az_gap",
                "np1_strike", "np1_dip", "np1_rake"]
 
 
@@ -114,9 +115,10 @@ def build_filters(q) -> tuple[str, list]:
     if q.get("has_external") in ("1", "true", "yes"):
         clauses.append(
             "event_id IN (SELECT event_id FROM external_solutions)")
-    # Hide implausible / artefact solutions (Mw > 8, no stations, missing Mw).
-    if q.get("exclude_suspect") in ("1", "true", "yes"):
-        clauses.append("(mw IS NOT NULL AND mw <= 8 AND n_stations > 0)")
+    # Quality control: solutions that fail QC are filtered out by default.
+    # `include_failed=1` disables the QC gate and shows everything.
+    if q.get("include_failed") not in ("1", "true", "yes"):
+        clauses.append(qc.sql_pass_clause())
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     return where, args
 
@@ -137,8 +139,11 @@ def api_meta():
             "WHERE quality_label IS NOT NULL GROUP BY quality_label ORDER BY c DESC")]
         n_ext = conn.execute(
             "SELECT COUNT(DISTINCT event_id) c FROM external_solutions").fetchone()["c"]
+        qc_pass = conn.execute(
+            f"SELECT COUNT(*) c FROM events WHERE {qc.sql_pass_clause()}").fetchone()["c"]
         return {
             "event_count": int(db.get_meta(conn, "event_count", "0")),
+            "qc": {"thresholds": qc.thresholds(), "pass_count": qc_pass},
             "last_ingest": db.get_meta(conn, "last_ingest"),
             "extent": extent,
             "mechanism_types": mechs,
@@ -269,6 +274,7 @@ def api_event_detail(event_id: str):
     try:
         d = _event_row(conn, event_id)
         return {"event": d, "comparison": _compare(conn, d),
+                "qc": qc.evaluate(d),
                 "assets": _assets(event_id),
                 "beachball_url": (f"/api/events/{event_id}/assets/{event_id}_focal.png"
                                   if d.get("has_focal_png") else None),
@@ -404,12 +410,28 @@ if config.STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(config.STATIC_DIR)), name="static")
 
 
+def _static_version() -> str:
+    """A token that changes whenever any static file changes (cache-busting)."""
+    try:
+        mt = max(p.stat().st_mtime for p in config.STATIC_DIR.rglob("*") if p.is_file())
+        return str(int(mt))
+    except ValueError:
+        return "0"
+
+
 @app.get("/", response_class=HTMLResponse)
 def index():
     idx = config.STATIC_DIR / "index.html"
-    if idx.exists():
-        return HTMLResponse(idx.read_text())
-    return HTMLResponse("<h1>MTS Viewer</h1><p>Frontend not built.</p>")
+    if not idx.exists():
+        return HTMLResponse("<h1>MTS Viewer</h1><p>Frontend not built.</p>")
+    # Serve the HTML uncached and append a ?v=<version> to local js/css so the
+    # browser always fetches matching, fresh assets after any change (avoids a
+    # stale app.js breaking navigation against newer markup).
+    import re
+    html = idx.read_text()
+    v = _static_version()
+    html = re.sub(r'(/static/[^"\']+\.(?:js|css))', lambda m: f"{m.group(1)}?v={v}", html)
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache, must-revalidate"})
 
 
 @app.get("/healthz")

@@ -9,15 +9,23 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand" data-nav="#/">🌐 MTS Viewer</div>
+    <div class="brand" data-nav="#/">
+      <span class="brand-mark" aria-hidden="true">M</span>
+      <span class="brand-copy">
+        <strong>MTS Viewer</strong>
+        <span>Moment tensor catalogue</span>
+      </span>
+    </div>
     <nav class="tabs">
       <a href="#/" data-tab="browse">Browse</a>
+      <a href="#/sandbox" data-tab="sandbox">Sandbox</a>
       <a href="#/compare" data-tab="compare">Compare <span id="compareCount" class="pill">0</span></a>
     </nav>
     <div class="topsearch">
-      <input id="q" type="search" placeholder="Search event id or region…" />
+      <span class="search-icon" aria-hidden="true"></span>
+      <input id="q" type="search" placeholder="Search event ID or region" aria-label="Search event ID or region" />
     </div>
-    <div class="catstat" id="catstat">…</div>
+    <div class="catstat"><span class="status-dot" aria-hidden="true"></span><span id="catstat">Loading catalogue</span></div>
   </header>
 
   <main>
@@ -25,8 +33,24 @@
     <section id="view-browse" class="view">
       <aside class="filters" id="filters">
         <div class="filt-head">
-          <h2>Filters</h2>
-          <button id="resetFilters" class="link">reset</button>
+          <div>
+            <h2>Catalogue filters</h2>
+            <span id="activeFilterCount" class="filter-count">All solutions</span>
+          </div>
+          <button id="resetFilters" class="link">Reset</button>
+        </div>
+
+        <div class="filt-group qc-group">
+          <div class="qc-row">
+            <div>
+              <label class="filt-label" for="qcToggle" style="margin:0">Quality control</label>
+              <div class="qc-note" id="qcNote">filter out sub-standard solutions</div>
+            </div>
+            <label class="switch" data-tooltip="When enabled, solutions that fail quality-control thresholds are hidden from the catalogue view.">
+              <input type="checkbox" id="qcToggle" checked />
+              <span class="switch-track"></span>
+            </label>
+          </div>
         </div>
 
         <div class="filt-group">
@@ -67,20 +91,27 @@
         <div class="filt-group checkrow">
           <label><input type="checkbox" id="bboxFilter" /> Limit to map view</label>
           <label><input type="checkbox" id="hasExternal" /> Has GeoNet/GCMT</label>
-          <label><input type="checkbox" id="excludeSuspect" /> Exclude artefacts (Mw&gt;8, no stations)</label>
         </div>
 
         <div class="filt-group">
-          <button id="copySearchLink" class="btn" style="width:100%">🔗 Copy link to this search</button>
+          <button id="copySearchLink" class="btn btn-block">
+            <span class="copy-icon" aria-hidden="true"></span>
+            Copy search link
+          </button>
         </div>
       </aside>
 
-      <div class="resizer" id="resizeL" title="Drag to resize"></div>
+      <div class="resizer" id="resizeL" data-tooltip="Drag to resize the filters panel. Double-click to reset."></div>
 
       <div class="mapwrap">
         <div id="map"></div>
         <div class="mapcontrols">
-          <label for="colorMode">Colour</label>
+          <button id="zoomToData" class="map-action" type="button" data-tooltip="Fit the map to the currently matching events." disabled>
+            <span class="fit-icon" aria-hidden="true"></span>
+            Zoom to data
+          </button>
+          <span class="mapcontrol-divider" aria-hidden="true"></span>
+          <label for="colorMode">Colour by</label>
           <select id="colorMode">
             <option value="mech">Mechanism</option>
             <option value="depth">Depth</option>
@@ -89,13 +120,17 @@
         <div class="maplegend" id="maplegend"></div>
       </div>
 
-      <div class="resizer" id="resizeR" title="Drag to resize"></div>
+      <div class="resizer" id="resizeR" data-tooltip="Drag to resize the results panel. Double-click to reset."></div>
 
       <aside class="results">
         <div class="results-head">
-          <div><strong id="resultCount">0</strong> events</div>
+          <div class="results-title">
+            <span>Matching solutions</span>
+            <strong><span id="resultCount">0</span> events</strong>
+          </div>
           <div class="results-tools">
-            <select id="sortSel" title="Sort">
+            <label class="sr-only" for="sortSel">Sort results</label>
+            <select id="sortSel" data-tooltip="Sort the matching event list.">
               <option value="time:desc">Newest</option>
               <option value="time:asc">Oldest</option>
               <option value="mw:desc">Largest Mw</option>
@@ -107,7 +142,7 @@
           </div>
         </div>
         <div class="exportbar">
-          <span>Export:</span>
+          <span>Export</span>
           <a class="exp" data-fmt="csv">CSV</a>
           <a class="exp" data-fmt="geojson">GeoJSON</a>
           <a class="exp" data-fmt="ndk">NDK</a>
@@ -115,9 +150,9 @@
         </div>
         <div id="resultList" class="resultlist"></div>
         <div class="pager">
-          <button id="prevPage" class="btn">‹ Prev</button>
+          <button id="prevPage" class="btn" data-tooltip="Go to the previous page of matching events.">‹ <span>Previous</span></button>
           <span id="pageInfo"></span>
-          <button id="nextPage" class="btn">Next ›</button>
+          <button id="nextPage" class="btn" data-tooltip="Go to the next page of matching events."><span>Next</span> ›</button>
         </div>
       </aside>
     </section>
@@ -127,11 +162,116 @@
 
     <!-- ===================== COMPARE ===================== -->
     <section id="view-compare" class="view" hidden></section>
+
+    <!-- ===================== SANDBOX ===================== -->
+    <section id="view-sandbox" class="view" hidden>
+      <aside class="sandbox-controls">
+        <div class="filt-head">
+          <div>
+            <h2>Sandbox</h2>
+            <span id="sandboxFilterCount" class="filter-count">Current catalogue filters</span>
+          </div>
+        </div>
+
+        <div class="filt-group">
+          <label class="filt-label" for="sandboxPlotType">Plot</label>
+          <select id="sandboxPlotType" class="control-input">
+            <option value="cross-section">Depth cross-section (beachballs)</option>
+            <option value="depth-hist">Depth distribution</option>
+            <option value="mag-freq">Magnitude–frequency (b-value)</option>
+            <option value="mag-time">Magnitude vs time</option>
+            <option value="cumulative">Cumulative seismicity rate</option>
+            <option value="depth-mag">Depth vs magnitude</option>
+            <option value="mech-breakdown">Mechanism breakdown</option>
+          </select>
+        </div>
+
+        <div id="crossSectionControls">
+          <div class="filt-group">
+            <label class="filt-label">Profile A</label>
+            <div class="coord-grid">
+              <label>Lat <input id="profileALat" class="control-input" type="number" value="-43.7" step="0.01" /></label>
+              <label>Lon <input id="profileALon" class="control-input" type="number" value="170.4" step="0.01" /></label>
+            </div>
+          </div>
+
+          <div class="filt-group">
+            <label class="filt-label">Profile B</label>
+            <div class="coord-grid">
+              <label>Lat <input id="profileBLat" class="control-input" type="number" value="-36.2" step="0.01" /></label>
+              <label>Lon <input id="profileBLon" class="control-input" type="number" value="178.8" step="0.01" /></label>
+            </div>
+          </div>
+
+          <div class="filt-group">
+            <label class="filt-label" for="profileWidth">Half-width: <span id="profileWidthVal">60</span> km</label>
+            <input id="profileWidth" type="range" min="5" max="500" value="60" step="5" />
+          </div>
+
+          <div class="sandbox-actions">
+            <button id="drawProfile" class="btn btn-accent" data-tooltip="Then click two points on the profile map to set A and B.">✎ Draw A–B on map</button>
+            <button id="profileFromMap" class="btn" data-tooltip="Set A and B from the current Browse map bounds.">Use map diagonal</button>
+            <button id="swapProfile" class="btn" data-tooltip="Swap the A and B endpoints.">Swap A↔B</button>
+          </div>
+        </div>
+
+        <div class="filt-group" id="colorGroup">
+          <label class="filt-label" for="sandboxColor">Colour by</label>
+          <select id="sandboxColor" class="control-input">
+            <option value="depth">Depth</option>
+            <option value="mech">Mechanism</option>
+            <option value="mw">Magnitude</option>
+            <option value="vr">Variance reduction</option>
+            <option value="azgap">Azimuthal gap</option>
+            <option value="stations">Station count</option>
+            <option value="quality">Quality label</option>
+          </select>
+        </div>
+      </aside>
+
+      <div class="sandbox-main">
+        <div class="sandbox-head">
+          <div>
+            <h1 id="sandboxTitle">Depth cross-section</h1>
+            <span id="crossSectionSummary">No plot yet</span>
+          </div>
+          <div class="sandbox-export" id="sandboxExport">
+            <span class="export-label">Export</span>
+            <button class="exp-btn img" data-export="png" type="button">PNG</button>
+            <button class="exp-btn img" data-export="jpeg" type="button">JPEG</button>
+            <button class="exp-btn img" data-export="svg" type="button">SVG</button>
+            <button class="exp-btn data" data-export="csv" type="button">CSV</button>
+            <button class="exp-btn data" data-export="json" type="button">JSON</button>
+          </div>
+        </div>
+        <div class="sandbox-card" id="profileMapCard">
+          <div class="sandbox-card-head">
+            <button id="toggleProfileMap" class="card-toggle" type="button" aria-expanded="true" data-tooltip="Collapse / expand the profile map">
+              <span class="chevron" aria-hidden="true">▾</span>
+              <span>
+                <span style="display:block;font-weight:600;color:var(--text)">Profile map</span>
+                <span id="profileMapSummary" style="font-size:12px;color:var(--muted)">Draw or set an A–B profile</span>
+              </span>
+            </button>
+            <button id="fitProfileMap" class="btn" data-tooltip="Fit the map to the profile swath and included events.">Fit profile</button>
+          </div>
+          <div id="profileMap" class="profile-map"></div>
+        </div>
+        <div class="sandbox-card plot-card">
+          <div id="crossSectionPlot" class="cross-plot empty">No plot yet</div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <div id="toast" class="toast" hidden></div>
 
   <script src="/static/vendor/leaflet.js"></script>
+  <script src="/static/vendor/highcharts.js"></script>
+  <script src="/static/vendor/highcharts-more.js"></script>
+  <script src="/static/vendor/highcharts-exporting.js"></script>
+  <script src="/static/vendor/highcharts-offline-exporting.js"></script>
+  <script src="/static/vendor/highcharts-export-data.js"></script>
   <script src="/static/beachball.js"></script>
   <script src="/static/app.js"></script>
 </body>

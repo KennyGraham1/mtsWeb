@@ -16,7 +16,7 @@ const state = {
     q: "", mw_min: null, mw_max: null, depth_min: null, depth_max: null,
     t0: null, t1: null, mech: new Set(), quality: new Set(),
     vr_min: 0, azgap_max: 360, bbox: null, has_external: false,
-    exclude_suspect: false,
+    include_failed: false,
   },
   sort: "time", order: "desc",
   page: 0, total: 0,
@@ -36,8 +36,53 @@ function depthColor(d) {
   for (const [hi, c] of DEPTH_BINS) if (d <= hi) return c;
   return "#8a4bd6";
 }
-function isSuspect(ev) {
-  return ev.mw == null || ev.mw > 8 || ev.n_stations === 0;
+
+// Continuous colour ramps for the sandbox "colour by" options.
+function _lerp(stops, t) {
+  t = Math.max(0, Math.min(1, t));
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const [p0, c0] = stops[i - 1], [p1, c1] = stops[i];
+      const f = (t - p0) / (p1 - p0 || 1);
+      const m = (a, b) => Math.round(a + (b - a) * f);
+      return `rgb(${m(c0[0], c1[0])},${m(c0[1], c1[1])},${m(c0[2], c1[2])})`;
+    }
+  }
+  return `rgb(${stops[stops.length - 1][1].join(",")})`;
+}
+// viridis-ish (low→high): deep blue → teal → green → yellow
+const _RAMP = [[0, [68, 1, 84]], [0.33, [59, 82, 139]], [0.55, [33, 145, 140]], [0.78, [94, 201, 98]], [1, [253, 231, 37]]];
+const _rampColor = (v, lo, hi) => (v == null || isNaN(v)) ? "#8b98a5" : _lerp(_RAMP, (v - lo) / (hi - lo));
+const mwColor = (v) => _rampColor(v, 3, 7.5);
+const vrColor = (v) => (v == null) ? "#8b98a5" : _lerp([[0, [232, 85, 59]], [0.5, [224, 165, 46]], [1, [63, 185, 104]]], v / 100);   // red→amber→green
+const azColor = (v) => (v == null) ? "#8b98a5" : _lerp([[0, [63, 185, 104]], [0.5, [224, 165, 46]], [1, [232, 85, 59]]], v / 360);    // good(green)→poor(red)
+const stationsColor = (v) => (v == null) ? "#8b98a5" : _lerp([[0, [232, 85, 59]], [0.5, [224, 165, 46]], [1, [63, 185, 104]]], Math.min(1, v / 30));
+const QUAL_COLOR = { Excellent: "#3fb968", Good: "#4a90d9", Fair: "#e3a92f", Poor: "#ec5b46" };
+const qualityColor = (q) => QUAL_COLOR[q] || "#8b98a5";
+
+// Resolve an event's colour for the current sandbox "colour by" mode.
+function sandboxColorOf(e) {
+  switch (sandboxColorMode()) {
+    case "mech": return mechColor(e.mechanism_type);
+    case "mw": return mwColor(e.mw);
+    case "vr": return vrColor(e.vr);
+    case "azgap": return azColor(e.az_gap);
+    case "stations": return stationsColor(e.n_stations);
+    case "quality": return qualityColor(e.quality);
+    default: return depthColor(e.depth);
+  }
+}
+const COLOR_LABEL = { depth: "depth", mech: "mechanism", mw: "magnitude", vr: "variance reduction", azgap: "az-gap", stations: "stations", quality: "quality" };
+// Client-side QC check (mirrors the server thresholds from /api/meta) so the
+// list can badge failing solutions when "Show QC-failed" is on.
+function qcFail(ev) {
+  const t = (state.meta && state.meta.qc && state.meta.qc.thresholds) || {};
+  const r = [];
+  if (ev.mw == null || ev.mw > (t.max_mw ?? 8)) r.push("implausible Mw");
+  if (ev.n_stations == null || ev.n_stations < (t.min_stations ?? 8)) r.push(`<${t.min_stations ?? 8} stations`);
+  if (ev.variance_reduction != null && ev.variance_reduction < (t.min_vr ?? 40)) r.push(`VR<${t.min_vr ?? 40}%`);
+  if (ev.az_gap != null && ev.az_gap > (t.max_azgap ?? 180)) r.push(`az-gap>${t.max_azgap ?? 180}°`);
+  return r;
 }
 
 function mechBucket(t) {
@@ -70,6 +115,8 @@ const fmt = (v, d = 1) => (v === null || v === undefined || v === "") ? "–" : 
 const fmtInt = (v) => (v === null || v === undefined) ? "–" : Math.round(v);
 const epochToDate = (e) => new Date(e * 1000).toISOString().slice(0, 10);
 const isoShort = (s) => s ? s.replace("T", " ").replace(/\.\d+Z$/, "").slice(0, 19) : "–";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
 
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.hidden = false;
@@ -134,7 +181,7 @@ function filterParams() {
   if (f.azgap_max < 360) p.set("azgap_max", f.azgap_max);
   if (f.bbox) p.set("bbox", f.bbox);
   if (f.has_external) p.set("has_external", "1");
-  if (f.exclude_suspect) p.set("exclude_suspect", "1");
+  if (f.include_failed) p.set("include_failed", "1");
   return p;
 }
 
@@ -176,7 +223,7 @@ function applyBrowse(qs) {
   f.azgap_max = p.has("azgap_max") ? +p.get("azgap_max") : 360;
   f.bbox = p.get("bbox") || null;
   f.has_external = p.get("has_external") === "1";
-  f.exclude_suspect = p.get("exclude_suspect") === "1";
+  f.include_failed = p.get("include_failed") === "1";
   state.sort = p.get("sort") || "time";
   state.order = p.get("order") || "desc";
   state.colorMode = p.get("color") || "mech";
@@ -197,13 +244,34 @@ function syncFilterUI() {
   $("#vrMin").value = f.vr_min; $("#vrVal").textContent = f.vr_min;
   $("#azMax").value = f.azgap_max; $("#azVal").textContent = f.azgap_max;
   $("#hasExternal").checked = f.has_external;
-  $("#excludeSuspect").checked = f.exclude_suspect;
+  $("#qcToggle").checked = !f.include_failed;   // switch on = QC active
   $("#bboxFilter").checked = !!f.bbox;
   $("#sortSel").value = `${state.sort}:${state.order}`;
   $("#colorMode").value = state.colorMode;
   buildFacets();
   if (state.bbLayer) state.bbLayer.setColorMode(state.colorMode);
   renderLegend();
+  updateActiveFilterCount();
+}
+
+function updateActiveFilterCount() {
+  const f = state.filters;
+  const count = [
+    f.q,
+    f.mw_min != null || f.mw_max != null,
+    f.depth_min != null || f.depth_max != null,
+    f.t0 != null || f.t1 != null,
+    f.mech.size,
+    f.quality.size,
+    f.vr_min > 0,
+    f.azgap_max < 360,
+    f.bbox,
+    f.has_external,
+    f.include_failed,
+  ].filter(Boolean).length;
+  const label = $("#activeFilterCount");
+  label.textContent = count ? `${count} active` : "All solutions";
+  label.classList.toggle("active", count > 0);
 }
 
 // ----------------------------------------------------------------------------
@@ -211,11 +279,50 @@ function syncFilterUI() {
 // ----------------------------------------------------------------------------
 function wireResizers() {
   const vb = $("#view-browse");
-  const saved = JSON.parse(localStorage.getItem("mts_cols") || "{}");
-  if (saved.filters) vb.style.setProperty("--col-filters", saved.filters + "px");
-  if (saved.results) vb.style.setProperty("--col-results", saved.results + "px");
+  applySavedPanelWidths();
   setupResizer($("#resizeL"), "filters", "--col-filters", 1, [200, 560]);
   setupResizer($("#resizeR"), "results", "--col-results", -1, [260, 620]);
+  window.addEventListener("resize", debounce(() => {
+    applySavedPanelWidths();
+    if (state.map) state.map.invalidateSize();
+  }, 100));
+}
+
+function savedPanelWidths() {
+  try { return JSON.parse(localStorage.getItem("mts_cols") || "{}"); }
+  catch (e) { return {}; }
+}
+
+function constrainedPanelWidths(filters, results) {
+  const vb = $("#view-browse");
+  const minFilters = 200, minResults = 260, minMap = 320, gutters = 10;
+  let left = Math.max(minFilters, Math.min(560, filters || 296));
+  let right = Math.max(minResults, Math.min(620, results || 388));
+  const available = vb.clientWidth - minMap - gutters;
+  const excess = left + right - available;
+  if (excess > 0) {
+    const shrinkable = (left - minFilters) + (right - minResults);
+    if (shrinkable > 0) {
+      left -= excess * (left - minFilters) / shrinkable;
+      right -= excess * (right - minResults) / shrinkable;
+    }
+    left = Math.max(minFilters, left);
+    right = Math.max(minResults, Math.min(right, available - left));
+  }
+  return { filters: left, results: right };
+}
+
+function applySavedPanelWidths() {
+  const vb = $("#view-browse");
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    vb.style.removeProperty("--col-filters");
+    vb.style.removeProperty("--col-results");
+    return;
+  }
+  const saved = savedPanelWidths();
+  const widths = constrainedPanelWidths(saved.filters, saved.results);
+  vb.style.setProperty("--col-filters", widths.filters + "px");
+  vb.style.setProperty("--col-results", widths.results + "px");
 }
 
 function setupResizer(handle, key, cssVar, sign, [lo, hi]) {
@@ -225,12 +332,17 @@ function setupResizer(handle, key, cssVar, sign, [lo, hi]) {
     const vb = $("#view-browse");
     const startX = e.clientX;
     const startW = parseFloat(getComputedStyle(vb).getPropertyValue(cssVar)) ||
-      (key === "filters" ? 288 : 376);
+      (key === "filters" ? 296 : 388);
+    const otherVar = key === "filters" ? "--col-results" : "--col-filters";
+    const otherW = parseFloat(getComputedStyle(vb).getPropertyValue(otherVar)) ||
+      (key === "filters" ? 388 : 296);
+    const viewportHi = vb.clientWidth - otherW - 320 - 10;
     handle.classList.add("dragging");
     document.body.style.cursor = "col-resize";
     document.body.style.userSelect = "none";
     const onMove = (ev) => {
-      const w = Math.max(lo, Math.min(hi, startW + sign * (ev.clientX - startX)));
+      const w = Math.max(lo, Math.min(hi, viewportHi,
+        startW + sign * (ev.clientX - startX)));
       vb.style.setProperty(cssVar, w + "px");
     };
     const onUp = () => {
@@ -240,7 +352,7 @@ function setupResizer(handle, key, cssVar, sign, [lo, hi]) {
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       if (state.map) state.map.invalidateSize();   // re-fit Leaflet after resize
-      const cur = JSON.parse(localStorage.getItem("mts_cols") || "{}");
+      const cur = savedPanelWidths();
       cur[key] = parseFloat(getComputedStyle(vb).getPropertyValue(cssVar));
       localStorage.setItem("mts_cols", JSON.stringify(cur));
     };
@@ -250,7 +362,7 @@ function setupResizer(handle, key, cssVar, sign, [lo, hi]) {
   // Double-click a divider to reset that panel to its default width.
   handle.addEventListener("dblclick", () => {
     $("#view-browse").style.removeProperty(cssVar);
-    const cur = JSON.parse(localStorage.getItem("mts_cols") || "{}");
+    const cur = savedPanelWidths();
     delete cur[key]; localStorage.setItem("mts_cols", JSON.stringify(cur));
     if (state.map) state.map.invalidateSize();
   });
@@ -264,6 +376,33 @@ function recenterSelected() {
   if (lat != null && lon != null) {
     state.map.setView(L.latLng(lat, lon), Math.max(state.map.getZoom(), 7));
   }
+}
+
+function restoreBboxView() {
+  if (!state.filters.bbox || !state.map) return false;
+  const values = state.filters.bbox.split(",").map(Number);
+  if (values.length !== 4 || values.some((v) => !Number.isFinite(v))) return false;
+  const [west, south, east, north] = values;
+  state._preserveBboxOnce = true;
+  state.map.fitBounds([[south, west], [north, east]], { animate: false });
+  return true;
+}
+
+function zoomToData() {
+  const points = state.mapPoints || [];
+  if (!points.length) {
+    toast("No matching events to show");
+    return;
+  }
+  if (points.length === 1) {
+    state.map.setView(points[0], Math.max(state.map.getZoom(), 8));
+    return;
+  }
+  state.map.fitBounds(L.latLngBounds(points), {
+    animate: false,
+    padding: [36, 36],
+    maxZoom: 9,
+  });
 }
 
 // Clipboard with a fallback (navigator.clipboard needs a secure context).
@@ -311,9 +450,14 @@ function initMap() {
       if (f.event_id !== lastHitId) {            // only rebuild the DOM on change
         lastHitId = f.event_id;
         tip.replaceChildren(                     // text nodes — no innerHTML/XSS
-          el("strong", {}, f.event_id), ` · Mw ${fmt(f.mw, 1)}`, el("br"),
-          f.mechanism_type || "", el("br"),
-          `${isoShort(f.origin_time)} · ${fmtInt(f.depth_km)} km`);
+          el("div", { class: "tip-title" }, f.event_id),
+          el("div", { class: "tip-grid" },
+            el("span", {}, "Magnitude"), el("strong", {}, "Mw " + fmt(f.mw, 1)),
+            el("span", {}, "Depth"), el("strong", {}, fmtInt(f.depth_km) + " km"),
+            el("span", {}, "Mechanism"), el("strong", {}, f.mechanism_type || "Unknown"),
+            el("span", {}, "Quality"), el("strong", {}, f.quality_label || "Unknown"),
+            el("span", {}, "Origin"), el("strong", {}, isoShort(f.origin_time))),
+          el("div", { class: "tip-note" }, "Click to open event details"));
         tip.hidden = false;
         state.map.getContainer().style.cursor = "pointer";
       }
@@ -327,9 +471,17 @@ function initMap() {
     const f = state.bbLayer.hitTest(e.containerPoint);
     if (f) navigate(`#/event/${f.event_id}`);
   });
-  state.map.on("mouseout", () => { tip.hidden = true; });
+  state.map.on("mouseout", () => {
+    lastHitId = null;
+    tip.hidden = true;
+    state.map.getContainer().style.cursor = "";
+  });
 
   state.map.on("moveend", () => {
+    if (state._preserveBboxOnce) {
+      state._preserveBboxOnce = false;
+      return;
+    }
     if (state.filters.bbox !== null) { applyBboxFromMap(); refresh(); }
   });
   renderLegend();
@@ -370,9 +522,11 @@ const bbCache = new Map();
 async function updateMap() {
   const data = await api("/api/events.geojson?" + filterParams().toString());
   const feats = [];
+  const points = [];
   for (const f of data.features) {
     const [lon, lat] = f.geometry.coordinates;
     const p = f.properties;
+    points.push(L.latLng(lat, lon));
     let paths = bbCache.get(p.event_id);
     if (paths === undefined) {
       paths = null;
@@ -386,10 +540,13 @@ async function updateMap() {
       event_id: p.event_id, lat, lon,
       mw: (p.mw == null || isNaN(p.mw)) ? 4 : p.mw,
       mechanism_type: p.mechanism_type, depth_km: p.depth_km,
-      origin_time: p.origin_time, paths,
+      origin_time: p.origin_time, quality_label: p.quality_label,
+      n_stations: p.n_stations, paths,
       colorMech: mechColor(p.mechanism_type), colorDepth: depthColor(p.depth_km),
     });
   }
+  state.mapPoints = points;
+  $("#zoomToData").disabled = points.length === 0;
   state.bbLayer.setFeatures(feats);
 }
 
@@ -430,7 +587,8 @@ async function updateList() {
         el("div", { class: "sub" }, `${ev.region || ""}`)),
       el("div", { class: "right" },
         el("div", { class: "mw" },
-          isSuspect(ev) ? el("span", { class: "suspect", title: "Implausible solution (Mw>8 or no stations)" }, "⚠ ") : "",
+          (() => { const qf = qcFail(ev); return qf.length
+            ? el("span", { class: "suspect", "data-tooltip": "Fails quality control: " + qf.join(", ") }, "QC ") : ""; })(),
           "Mw " + fmt(ev.mw, 1)),
         el("div", { class: "sub" }, fmtInt(ev.depth_km) + " km"),
         qbadge(ev.quality_label)));
@@ -480,6 +638,7 @@ function updateFacetCounts(facets) {
 // ----------------------------------------------------------------------------
 const refresh = debounce(async () => {
   updateHash();
+  updateActiveFilterCount();
   try { await Promise.all([updateList(), updateMap()]); }
   catch (e) { toast("Error: " + e.message); }
 }, 180);
@@ -515,7 +674,7 @@ function wireFilters() {
     state.filters.azgap_max = +e.target.value; state.page = 0; refresh(); });
   $("#hasExternal").addEventListener("change", (e) => { state.filters.has_external = e.target.checked;
     state.page = 0; refresh(); });
-  $("#excludeSuspect").addEventListener("change", (e) => { state.filters.exclude_suspect = e.target.checked;
+  $("#qcToggle").addEventListener("change", (e) => { state.filters.include_failed = !e.target.checked;
     state.page = 0; refresh(); });
   $("#bboxFilter").addEventListener("change", (e) => {
     if (e.target.checked) applyBboxFromMap(); else state.filters.bbox = null;
@@ -531,6 +690,8 @@ function wireFilters() {
   $("#colorMode").addEventListener("change", (e) => {
     state.colorMode = e.target.value;
     state.bbLayer.setColorMode(state.colorMode); renderLegend(); updateHash(); });
+
+  $("#zoomToData").addEventListener("click", zoomToData);
 
   $("#copySearchLink").addEventListener("click", () => {
     updateHash();
@@ -552,11 +713,11 @@ function wireFilters() {
 function resetFilters() {
   state.filters = { q: "", mw_min: null, mw_max: null, depth_min: null, depth_max: null,
     t0: null, t1: null, mech: new Set(), quality: new Set(), vr_min: 0, azgap_max: 360,
-    bbox: null, has_external: false, exclude_suspect: false };
+    bbox: null, has_external: false, include_failed: false };
   $("#q").value = ""; $("#vrMin").value = 0; $("#vrVal").textContent = "0";
   $("#azMax").value = 360; $("#azVal").textContent = "360";
   $("#hasExternal").checked = false; $("#bboxFilter").checked = false;
-  $("#excludeSuspect").checked = false;
+  $("#qcToggle").checked = true;   // QC back on
   state.sliders.mw.reset(); state.sliders.depth.reset(); state.sliders.time.reset();
   buildFacets(); state.page = 0; refresh();
 }
@@ -617,11 +778,16 @@ async function renderDetail(id) {
     kv("VR", fmt(e.variance_reduction, 0) + "%"));
   view.append(kvs);
 
-  if (isSuspect(e)) view.append(el("div", { class: "suspect-banner" },
-    "⚠ This solution looks implausible — " +
-    (e.mw > 8 ? `Mw ${fmt(e.mw, 1)} is physically unrealistic for this catalogue. ` : "") +
-    (e.n_stations === 0 ? "No stations were recorded for the inversion. " : "") +
-    "Treat it as a poorly-constrained / artefact result."));
+  // QC verdict banner (failures hide this solution from the default view).
+  if (d.qc && !d.qc.pass) {
+    view.append(el("div", { class: "suspect-banner" },
+      el("strong", {}, "Quality-control warning: "),
+      "hidden from the default view. Reasons: " + d.qc.fails.join("; ") + ".",
+      d.qc.warnings.length ? " Also note: " + d.qc.warnings.join("; ") + "." : ""));
+  } else if (d.qc && d.qc.warnings.length) {
+    view.append(el("div", { class: "suspect-banner" },
+      el("strong", {}, "Note — "), d.qc.warnings.join("; ") + "."));
+  }
 
   // Two-column body
   const grid = el("div", { class: "detail-grid" });
@@ -666,7 +832,7 @@ async function renderDetail(id) {
   if (!d.comparison.length) {
     cmpCard.append(el("div", { class: "empty" },
       "No external (GeoNet official / GCMT) solution ingested for this event. " +
-      "Run `python -m mtsweb.external geonet` or `… gcmt <file.ndk>` to populate."));
+      "Run `python -m mtsweb.external geonet` or `python -m mtsweb.external gcmt <file.ndk>` to populate."));
   } else {
     const t = el("table", { class: "cmptable" });
     t.append(el("tr", {}, el("th", {}, "Source"), el("th", {}, "Mw"),
@@ -729,7 +895,7 @@ async function renderDetail(id) {
   if (zip) links.append(el("a", { href: zip.url }, "Archive (zip)"));
   for (const fmtName of ["quakeml", "ndk", "csv", "geojson"])
     links.append(el("a", { href: `/api/export?format=${fmtName}&ids=${id}` }, fmtName.toUpperCase()));
-  links.append(el("a", { onclick: () => copyText(location.origin + `/#/event/${id}`, "Permalink copied") }, "🔗 Permalink"));
+  links.append(el("a", { onclick: () => copyText(location.origin + `/#/event/${id}`, "Permalink copied") }, "Copy permalink"));
   dl.append(links);
   right.append(dl);
 
@@ -819,15 +985,712 @@ async function renderCompare() {
 }
 
 // ----------------------------------------------------------------------------
+// Sandbox view
+// ----------------------------------------------------------------------------
+const KM_PER_DEG = 111.195;
+
+function localXY(lat, lon, lat0, lon0) {
+  const c = Math.cos(lat0 * Math.PI / 180);
+  return { x: (lon - lon0) * KM_PER_DEG * c, y: (lat - lat0) * KM_PER_DEG };
+}
+
+function localLL(x, y, lat0, lon0) {
+  const c = Math.cos(lat0 * Math.PI / 180);
+  return [lat0 + y / KM_PER_DEG, lon0 + x / (KM_PER_DEG * c)];
+}
+
+function sandboxProfile() {
+  const a = { lat: +$("#profileALat").value, lon: +$("#profileALon").value };
+  const b = { lat: +$("#profileBLat").value, lon: +$("#profileBLon").value };
+  const halfWidth = +$("#profileWidth").value;
+  if (![a.lat, a.lon, b.lat, b.lon, halfWidth].every(Number.isFinite)) {
+    throw new Error("Profile coordinates must be numeric");
+  }
+  const lat0 = (a.lat + b.lat) / 2, lon0 = (a.lon + b.lon) / 2;
+  const ax = localXY(a.lat, a.lon, lat0, lon0), bx = localXY(b.lat, b.lon, lat0, lon0);
+  const dx = bx.x - ax.x, dy = bx.y - ax.y;
+  const length = Math.hypot(dx, dy);
+  if (length < 1) throw new Error("Profile endpoints are too close together");
+  return { a, b, halfWidth, lat0, lon0, ax, ux: dx / length, uy: dy / length, length };
+}
+
+function profileSwathLatLngs(profile) {
+  const nx = -profile.uy, ny = profile.ux;
+  const bx = profile.ax.x + profile.ux * profile.length;
+  const by = profile.ax.y + profile.uy * profile.length;
+  const w = profile.halfWidth;
+  return [
+    localLL(profile.ax.x + nx * w, profile.ax.y + ny * w, profile.lat0, profile.lon0),
+    localLL(bx + nx * w, by + ny * w, profile.lat0, profile.lon0),
+    localLL(bx - nx * w, by - ny * w, profile.lat0, profile.lon0),
+    localLL(profile.ax.x - nx * w, profile.ax.y - ny * w, profile.lat0, profile.lon0),
+  ];
+}
+
+function profileEvent(feature, profile) {
+  const [lon, lat] = feature.geometry.coordinates;
+  const p = feature.properties;
+  if (p.depth_km == null || lat == null || lon == null) return null;
+  const pt = localXY(lat, lon, profile.lat0, profile.lon0);
+  const vx = pt.x - profile.ax.x, vy = pt.y - profile.ax.y;
+  const along = vx * profile.ux + vy * profile.uy;
+  const across = vx * -profile.uy + vy * profile.ux;
+  if (along < 0 || along > profile.length || Math.abs(across) > profile.halfWidth) return null;
+  return {
+    id: p.event_id,
+    lat, lon,
+    along, across,
+    depth: +p.depth_km,
+    mw: p.mw == null ? null : +p.mw,
+    mechanism_type: p.mechanism_type,
+    origin_time: p.origin_time,
+    strike: p.np1_strike == null ? null : +p.np1_strike,
+    dip: p.np1_dip == null ? null : +p.np1_dip,
+    rake: p.np1_rake == null ? null : +p.np1_rake,
+    vr: p.variance_reduction == null ? null : +p.variance_reduction,
+    az_gap: p.az_gap == null ? null : +p.az_gap,
+    quality: p.quality_label, n_stations: p.n_stations,
+  };
+}
+
+function niceCeil(v, step) {
+  return Math.max(step, Math.ceil(v / step) * step);
+}
+
+// ----------------------------------------------------------------------------
+// Sandbox plots — Highcharts (the profile map stays on Leaflet)
+// ----------------------------------------------------------------------------
+const HC_H = 520, HC_H_XS = 560;
+let _hcThemed = false;
+function ensureHcTheme() {
+  if (_hcThemed || typeof Highcharts === "undefined") return;
+  _hcThemed = true;
+  Highcharts.setOptions({
+    lang: { thousandsSep: "," },
+    colors: ["#4c91e8", "#46b96b", "#e3a92f", "#b07cd6", "#ea6956", "#3fb8b8"],
+    chart: { backgroundColor: "transparent", style: { fontFamily: "Inter, -apple-system, system-ui, sans-serif" }, animation: false, plotBorderColor: "#303843", plotBorderWidth: 1 },
+    title: { style: { color: "#e8ebf1", fontSize: "14px", fontWeight: "650" }, align: "left", margin: 16 },
+    subtitle: { style: { color: "#a4acb5", fontSize: "12px" }, align: "left" },
+    xAxis: { gridLineColor: "#222a33", lineColor: "#3a424d", tickColor: "#3a424d", labels: { style: { color: "#a4acb5" } }, title: { style: { color: "#d9dee4" } } },
+    yAxis: { gridLineColor: "#222a33", lineColor: "#3a424d", tickColor: "#3a424d", labels: { style: { color: "#a4acb5" } }, title: { style: { color: "#d9dee4" } } },
+    legend: { itemStyle: { color: "#c6ccd4" }, itemHoverStyle: { color: "#fff" } },
+    tooltip: {
+      // `outside: true` renders the tooltip in a top-level container so it sits
+      // ABOVE the cross-section beachball canvas overlay (z-index) — otherwise it
+      // hides behind the focal mechanisms.
+      useHTML: true, outside: true, backgroundColor: "rgba(13,15,18,.97)", borderColor: "#3a424d",
+      borderRadius: 8, borderWidth: 1, shadow: true, padding: 10, hideDelay: 80,
+      style: { color: "#e8ebf1", fontSize: "12px", zIndex: 9999 },
+    },
+    credits: { enabled: false },
+    plotOptions: { series: { animation: false, states: { inactive: { opacity: 0.35 } } } },
+    // Client-side download of the chart (image) and the plotted data — never
+    // sends anything to Highcharts' export server.
+    exporting: {
+      enabled: true, fallbackToExportServer: false, sourceWidth: 1280, sourceHeight: 720, scale: 2,
+      filename: "mts-sandbox",
+      chartOptions: { chart: { backgroundColor: "#0f1216" }, title: { style: { color: "#e8ebf1" } } },
+      buttons: { contextButton: { enabled: false } },   // visible Export bar instead
+    },
+    navigation: {
+      menuStyle: { background: "#161a20", border: "1px solid #2d3340", borderRadius: "8px", boxShadow: "0 10px 30px rgba(0,0,0,.5)", padding: "5px" },
+      menuItemStyle: { color: "#c6ccd4", fontSize: "12px", padding: "6px 12px", borderRadius: "5px" },
+      menuItemHoverStyle: { background: "#252b34", color: "#fff" },
+    },
+  });
+}
+
+// Consistent professional tooltip building blocks.
+function ttHead(title) { return `<span style="font-size:12.5px;font-weight:700;color:#fff">${esc(title)}</span>`; }
+function ttRow(label, value) {
+  return `<br><span style="color:#8b96a2">${label}</span>&nbsp;<span style="color:#e8ebf1;font-weight:600">${value}</span>`;
+}
+
+function mountChart(config) {
+  ensureHcTheme();
+  if (state.sandboxChart) { state.sandboxChart.destroy(); state.sandboxChart = null; }
+  const host = $("#crossSectionPlot");
+  host.classList.remove("empty");
+  host.replaceChildren();
+  state.sandboxChart = Highcharts.chart(host, config);
+  setTimeout(() => { if (state.sandboxChart) state.sandboxChart.reflow(); }, 30);
+  return state.sandboxChart;
+}
+
+function statEvent(f) {
+  const p = f.properties;
+  let epoch = null;
+  if (p.origin_time) { const t = Date.parse(p.origin_time.replace(" ", "T")); if (!isNaN(t)) epoch = t / 1000; }
+  return { id: p.event_id, depth: p.depth_km == null ? null : +p.depth_km,
+    mw: p.mw == null ? null : +p.mw, mechanism_type: p.mechanism_type, epoch,
+    vr: p.variance_reduction == null ? null : +p.variance_reduction,
+    az_gap: p.az_gap == null ? null : +p.az_gap,
+    quality: p.quality_label, n_stations: p.n_stations };
+}
+
+const mwRadius = (mw, a = 2.5, k = 1.8, max = 9) => Math.max(a, Math.min(max, a + ((mw || 3.5) - 3) * k));
+
+// ---- Depth cross-section with focal-mechanism beachballs ----------------- //
+const mwRadiusXS = (mw) => Math.max(5, Math.min(22, 5 + ((mw || 3.5) - 3.5) * 4));
+
+// Beachballs are drawn on a CANVAS overlay above the Highcharts plot (the same
+// approach the map uses) — SVG can't render ~1000+ multi-hundred-point paths
+// without blocking the main thread. The invisible Highcharts markers underneath
+// still drive zoom + tooltips. Geometry is computed once per event and cached.
+function drawBeachCanvas(ctx, cx, cy, r, paths, color) {
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fillStyle = "#fff"; ctx.fill();
+  const poly = (pts, style) => {
+    if (!pts || !pts.length) return;
+    ctx.beginPath(); ctx.moveTo(cx + pts[0][0] * r, cy - pts[0][1] * r);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(cx + pts[i][0] * r, cy - pts[i][1] * r);
+    ctx.closePath(); ctx.fillStyle = style; ctx.fill();
+  };
+  if (paths) { poly(paths.comp, color); poly(paths.dil, "#fff"); }
+  else { ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.fillStyle = color; ctx.globalAlpha = 0.72; ctx.fill(); ctx.globalAlpha = 1; }
+  ctx.lineWidth = 0.8; ctx.strokeStyle = "#05070a"; ctx.beginPath(); ctx.arc(cx, cy, r, 0, 2 * Math.PI); ctx.stroke();
+}
+
+function drawXSBeachballs(chart) {
+  let cv = chart.bbCanvas;
+  if (!cv) {
+    cv = chart.bbCanvas = document.createElement("canvas");
+    cv.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:6";
+    chart.container.appendChild(cv);
+  }
+  if (cv.width !== chart.chartWidth) cv.width = chart.chartWidth;
+  if (cv.height !== chart.chartHeight) cv.height = chart.chartHeight;
+  const ctx = cv.getContext("2d");
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(chart.plotLeft, chart.plotTop, chart.plotWidth, chart.plotHeight); ctx.clip();
+  const byMw = chart.series[0].points
+    .filter((p) => p.plotX != null && p.plotY != null)
+    .sort((a, b) => (a.mw || 0) - (b.mw || 0));   // ascending → largest drawn last (on top)
+  for (const p of byMw) {
+    const cx = chart.plotLeft + p.plotX, cy = chart.plotTop + p.plotY;
+    const color = p.color || depthColor(p.depth);
+    if (p._bb === undefined) {
+      p._bb = null;
+      if (p.s != null && p.d != null && p.r != null) { try { p._bb = beachballPaths(p.s, p.d, p.r); } catch (e) { p._bb = null; } }
+    }
+    drawBeachCanvas(ctx, cx, cy, mwRadiusXS(p.mw), p._bb, color);
+  }
+  ctx.restore();
+}
+
+function plotCrossSectionHC(events, profile, colorMode) {
+  const maxDepth = niceCeil(Math.max(20, ...events.map((e) => e.depth)), 25);
+  const data = [...events].sort((a, b) => (a.mw || 0) - (b.mw || 0)).map((e) => ({
+    x: e.along, y: e.depth, mw: e.mw, s: e.strike, d: e.dip, r: e.rake,
+    id: e.id, across: e.across, mech: e.mechanism_type, depth: e.depth,
+    vr: e.vr, az_gap: e.az_gap, quality: e.quality, n_stations: e.n_stations,
+    color: sandboxColorOf(e),
+    marker: { radius: Math.max(2.5, mwRadiusXS(e.mw) * 0.55) },
+  }));
+  const beachable = events.filter((e) => e.strike != null).length;
+  mountChart({
+    chart: { type: "scatter", height: HC_H_XS, zooming: { type: "xy" }, events: { render() { drawXSBeachballs(this); } } },
+    title: { text: "Depth cross-section", margin: 6 },
+    subtitle: { text: `A (left) → B (right) · ${beachable.toLocaleString()} focal mechanisms · ±${profile.halfWidth} km swath · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
+    xAxis: { min: 0, max: profile.length, title: { text: "Distance along profile A–B (km)" }, gridLineWidth: 1 },
+    yAxis: { min: 0, max: maxDepth, reversed: true, title: { text: "Depth (km)" }, gridLineWidth: 1 },
+    legend: { enabled: false },
+    tooltip: {
+      pointFormatter() {
+        return ttHead(this.id) +
+          ttRow("Magnitude", "Mw " + (this.mw ?? 0).toFixed(1)) +
+          ttRow("Depth", Math.round(this.depth) + " km") +
+          ttRow("Along profile", Math.round(this.x) + " km") +
+          ttRow("Off profile", Math.round(this.across) + " km") +
+          ttRow("Mechanism", this.mech || "—") +
+          (this.s != null ? ttRow("NP1 s/d/r", `${Math.round(this.s)} / ${Math.round(this.d)} / ${Math.round(this.r)}`) : "");
+      },
+    },
+    series: [{ name: "Hypocentres", data, marker: { fillOpacity: 0.5, lineWidth: 0, states: { hover: { lineWidthPlus: 0, radiusPlus: 2 } } } }],
+  });
+}
+
+// ---- Depth distribution histogram ---------------------------------------- //
+function plotDepthHistogram(events) {
+  const depths = events.map((e) => e.depth).filter((d) => d != null);
+  const maxD = niceCeil(Math.max(20, ...depths), 25);
+  const binW = maxD <= 100 ? 5 : maxD <= 300 ? 10 : 20;
+  const nb = Math.ceil(maxD / binW);
+  const counts = new Array(nb).fill(0);
+  for (const d of depths) counts[Math.min(nb - 1, Math.floor(d / binW))]++;
+  const data = counts.map((c, i) => [i * binW + binW / 2, c]);
+  const sorted = [...depths].sort((a, b) => a - b); const med = sorted[sorted.length >> 1];
+  mountChart({
+    chart: { type: "column", height: HC_H },
+    title: { text: "Depth distribution" },
+    subtitle: { text: `${depths.length.toLocaleString()} events · ${binW} km bins` },
+    xAxis: { min: 0, max: maxD, title: { text: "Focal depth (km)" }, plotLines: [{ value: med, color: "#e3a92f", dashStyle: "Dash", width: 1.6, zIndex: 5, label: { text: `median ${fmtInt(med)} km`, style: { color: "#e3a92f" } } }] },
+    yAxis: { title: { text: "Number of events" } },
+    legend: { enabled: false },
+    tooltip: { headerFormat: "", pointFormatter() {
+      return ttHead(`${Math.round(this.x - binW / 2)}–${Math.round(this.x + binW / 2)} km`) +
+        ttRow("Events", this.y.toLocaleString()) + ttRow("Share", (100 * this.y / depths.length).toFixed(1) + "%");
+    } },
+    plotOptions: { column: { color: "#4c91e8", borderWidth: 0, pointPadding: 0, groupPadding: 0, pointRange: binW } },
+    series: [{ name: "Events", data }],
+  });
+  return `${depths.length.toLocaleString()} events · median depth ${fmtInt(med)} km`;
+}
+
+// ---- Gutenberg–Richter magnitude–frequency (b-value) --------------------- //
+function plotMagFreq(events) {
+  const mags = events.map((e) => e.mw).filter((m) => m != null);
+  if (mags.length < 5) { mountChart({ title: { text: "Gutenberg–Richter" }, series: [] }); return "too few magnitudes"; }
+  const bw = 0.1;
+  const mMin = Math.floor(Math.min(...mags) / bw) * bw;
+  const mMaxRaw = Math.max(...mags);
+  const nb = Math.round((mMaxRaw - mMin) / bw) + 1;
+  const inc = new Array(nb).fill(0);
+  for (const m of mags) inc[Math.min(nb - 1, Math.round((m - mMin) / bw))]++;
+  const cum = new Array(nb).fill(0);
+  for (let i = nb - 1, s = 0; i >= 0; i--) { s += inc[i]; cum[i] = s; }
+  const magAt = (i) => +(mMin + i * bw).toFixed(2);
+  let mcIdx = 0; for (let i = 0; i < nb; i++) if (inc[i] > inc[mcIdx]) mcIdx = i;
+  const Mc = magAt(mcIdx);
+  const above = mags.filter((m) => m >= Mc - 1e-9);
+  const meanM = above.reduce((a, b) => a + b, 0) / above.length;
+  const b = Math.log10(Math.E) / (meanM - (Mc - bw / 2));
+  const aval = Math.log10(above.length) + b * Mc;
+  const varM = above.reduce((a, m) => a + (m - meanM) ** 2, 0) / (above.length * (above.length - 1));
+  const bErr = 2.3 * b * b * Math.sqrt(Math.max(varM, 0));
+  const mMax = Math.max(mMaxRaw, Mc + 0.1);
+  const cumData = [], incData = [];
+  for (let i = 0; i < nb; i++) {
+    if (cum[i] > 0) cumData.push({ x: magAt(i), y: cum[i], color: i >= mcIdx ? "#4c91e8" : "#6b7682" });
+    if (inc[i] > 0) incData.push([magAt(i), inc[i]]);
+  }
+  const lineN = (m) => Math.pow(10, aval - b * m);
+  mountChart({
+    chart: { height: HC_H, zooming: { type: "xy" } },
+    title: { text: "Gutenberg–Richter (cumulative)" },
+    subtitle: { text: `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · a = ${aval.toFixed(2)} · Mc = ${Mc.toFixed(1)} · N≥Mc = ${above.length.toLocaleString()}` },
+    xAxis: { title: { text: "Magnitude (Mw)" }, plotLines: [{ value: Mc, color: "#46b96b", dashStyle: "Dash", width: 1.4, zIndex: 4, label: { text: `Mc ${Mc.toFixed(1)}`, style: { color: "#46b96b" } } }] },
+    yAxis: { type: "logarithmic", min: 0.7, title: { text: "Cumulative N (≥ M)" } },
+    legend: { enabled: true, align: "right", verticalAlign: "top", floating: true, backgroundColor: "rgba(13,15,18,.55)" },
+    tooltip: { pointFormatter() {
+      const inc = this.series.name === "incremental";
+      return ttHead(inc ? `M = ${this.x.toFixed(1)}` : `M ≥ ${this.x.toFixed(1)}`) +
+        ttRow(inc ? "In bin" : "Cumulative", this.y.toLocaleString() + " events");
+    } },
+    series: [
+      { type: "line", name: "GR fit", data: [[Mc, lineN(Mc)], [mMax, lineN(mMax)]], color: "#e3a92f", dashStyle: "Dash", lineWidth: 2, marker: { enabled: false }, enableMouseTracking: false },
+      { type: "scatter", name: "N ≥ M", data: cumData, marker: { radius: 4, symbol: "circle" } },
+      { type: "scatter", name: "incremental", data: incData, color: "#ea6956", marker: { radius: 2.6, symbol: "diamond" }, visible: false },
+    ],
+  });
+  return `b = ${b.toFixed(2)} ± ${bErr.toFixed(2)} · Mc = ${Mc.toFixed(1)} · ${mags.length.toLocaleString()} events`;
+}
+
+// ---- Magnitude vs time --------------------------------------------------- //
+function plotMagTime(events, colorMode) {
+  const pts = events.filter((e) => e.mw != null && e.epoch != null);
+  const data = pts.map((e) => ({ x: e.epoch * 1000, y: e.mw, id: e.id, depth: e.depth, mech: e.mechanism_type,
+    color: sandboxColorOf(e), marker: { radius: mwRadius(e.mw) } }));
+  mountChart({
+    chart: { type: "scatter", height: HC_H, zooming: { type: "xy" } },
+    title: { text: "Magnitude vs time" },
+    subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
+    xAxis: { type: "datetime", title: { text: "Year" } },
+    yAxis: { title: { text: "Magnitude (Mw)" } },
+    legend: { enabled: false },
+    tooltip: { pointFormatter() {
+      return ttHead(this.id) + ttRow("Magnitude", "Mw " + this.y.toFixed(1)) +
+        ttRow("Depth", Math.round(this.depth) + " km") +
+        ttRow("Date", Highcharts.dateFormat("%e %b %Y", this.x)) +
+        (this.mech ? ttRow("Mechanism", this.mech) : "");
+    } },
+    series: [{ name: "Events", data, marker: { symbol: "circle", fillOpacity: 0.7, lineWidth: 0.4, lineColor: "#05070a" } }],
+  });
+  return `${pts.length.toLocaleString()} events`;
+}
+
+// ---- Cumulative seismicity rate ------------------------------------------ //
+function plotCumulative(events) {
+  const ev = events.filter((e) => e.epoch != null).sort((a, b) => a.epoch - b.epoch);
+  const data = ev.map((e, i) => [e.epoch * 1000, i + 1]);
+  mountChart({
+    chart: { type: "area", height: HC_H, zooming: { type: "x" } },
+    title: { text: "Cumulative number of events" },
+    subtitle: { text: `${ev.length.toLocaleString()} events · slope = seismicity rate` },
+    xAxis: { type: "datetime", title: { text: "Time" } },
+    yAxis: { title: { text: "Cumulative count" }, min: 0 },
+    legend: { enabled: false },
+    tooltip: { pointFormatter() {
+      return ttHead(Highcharts.dateFormat("%e %b %Y", this.x)) + ttRow("Cumulative", this.y.toLocaleString() + " events");
+    } },
+    plotOptions: { area: { color: "#4c91e8", fillOpacity: 0.16, lineWidth: 2, marker: { enabled: false }, step: "left", threshold: 0 } },
+    series: [{ name: "Cumulative", data }],
+  });
+  return `${ev.length.toLocaleString()} events`;
+}
+
+// ---- Depth vs magnitude -------------------------------------------------- //
+function plotDepthMag(events, colorMode) {
+  const pts = events.filter((e) => e.mw != null && e.depth != null);
+  const data = pts.map((e) => ({ x: e.mw, y: e.depth, id: e.id, mech: e.mechanism_type,
+    color: sandboxColorOf(e) }));
+  mountChart({
+    chart: { type: "scatter", height: HC_H, zooming: { type: "xy" } },
+    title: { text: "Depth vs magnitude" },
+    subtitle: { text: `${pts.length.toLocaleString()} events · colour = ${COLOR_LABEL[sandboxColorMode()] || "depth"}` },
+    xAxis: { title: { text: "Magnitude (Mw)" } },
+    yAxis: { reversed: true, min: 0, title: { text: "Depth (km)" } },
+    legend: { enabled: false },
+    tooltip: { pointFormatter() {
+      return ttHead(this.id) + ttRow("Magnitude", "Mw " + this.x.toFixed(1)) +
+        ttRow("Depth", Math.round(this.y) + " km") + (this.mech ? ttRow("Mechanism", this.mech) : "");
+    } },
+    series: [{ name: "Events", data, marker: { radius: 3.3, symbol: "circle", fillOpacity: 0.6, lineWidth: 0 } }],
+  });
+  return `${pts.length.toLocaleString()} events`;
+}
+
+// ---- Mechanism breakdown ------------------------------------------------- //
+function plotMechBreakdown(events) {
+  const counts = {};
+  for (const e of events) { const m = e.mechanism_type || "Unknown"; counts[m] = (counts[m] || 0) + 1; }
+  const cats = (state.meta.mechanism_types || []).filter((m) => counts[m]);
+  for (const m in counts) if (!cats.includes(m)) cats.push(m);
+  const data = cats.map((m) => ({ name: m, y: counts[m], color: mechColor(m) }));
+  mountChart({
+    chart: { type: "column", height: HC_H },
+    title: { text: "Mechanism breakdown" },
+    subtitle: { text: `${events.length.toLocaleString()} events` },
+    xAxis: { type: "category", title: { text: null }, labels: { rotation: -25, style: { fontSize: "11px" } } },
+    yAxis: { title: { text: "Number of events" } },
+    legend: { enabled: false },
+    tooltip: { headerFormat: "", pointFormatter() {
+      return ttHead(this.name) + ttRow("Events", this.y.toLocaleString()) +
+        ttRow("Share", (100 * this.y / events.length).toFixed(1) + "%");
+    } },
+    plotOptions: { column: { borderWidth: 0, dataLabels: { enabled: true, color: "#c6ccd4", style: { textOutline: "none" } } } },
+    series: [{ name: "Events", data }],
+  });
+  return `${events.length.toLocaleString()} events · ${cats.length} mechanism classes`;
+}
+
+function initProfileMap() {
+  if (state.profileMap) return;
+  const m = state.meta;
+  state.profileMap = L.map("profileMap", {
+    zoomControl: true,
+    attributionControl: true,
+    scrollWheelZoom: false,
+  }).setView(m.map_center, m.map_zoom);
+  if (m.tile_url) {
+    L.tileLayer(m.tile_url, { attribution: m.tile_attribution, maxZoom: 12 })
+      .addTo(state.profileMap);
+  }
+  state.profileLayer = L.layerGroup().addTo(state.profileMap);
+  // Click-to-draw: place A then B.
+  state.profileMap.on("click", (e) => {
+    if (!state.drawing) return;
+    state._drawPts.push(e.latlng);
+    if (state._drawPts.length === 1) {
+      $("#profileALat").value = e.latlng.lat.toFixed(3);
+      $("#profileALon").value = e.latlng.lng.toFixed(3);
+      $("#profileMapSummary").textContent = "Draw mode — now click point B";
+      state._drawTemp = L.circleMarker(e.latlng, { radius: 6, color: "#fff", weight: 2,
+        fillColor: "#4c91e8", fillOpacity: 1 }).addTo(state.profileLayer);
+    } else {
+      $("#profileBLat").value = e.latlng.lat.toFixed(3);
+      $("#profileBLon").value = e.latlng.lng.toFixed(3);
+      endDrawProfile();
+      drawSandboxPlot();
+    }
+  });
+}
+
+function startDrawProfile() {
+  if (!state.profileMap) initProfileMap();
+  state.drawing = true; state._drawPts = [];
+  state.profileMap.getContainer().style.cursor = "crosshair";
+  $("#drawProfile").classList.add("active");
+  $("#profileMapSummary").textContent = "Draw mode — click point A";
+  toast("Click two points on the map to set A then B");
+}
+function endDrawProfile() {
+  state.drawing = false; state._drawPts = [];
+  if (state.profileMap) state.profileMap.getContainer().style.cursor = "";
+  $("#drawProfile").classList.remove("active");
+}
+
+function profileBounds(profile, events) {
+  const b = L.latLngBounds([profile.a.lat, profile.a.lon], [profile.b.lat, profile.b.lon]);
+  for (const ll of profileSwathLatLngs(profile)) b.extend(ll);
+  for (const ev of events) b.extend([ev.lat, ev.lon]);
+  return b;
+}
+
+function eventTooltip(ev, extra = "") {
+  return `<div class="leaflet-tip-title">${esc(ev.id)}</div>` +
+    `<div class="leaflet-tip-grid">` +
+    `<span>Magnitude</span><strong>Mw ${esc(fmt(ev.mw, 1))}</strong>` +
+    `<span>Depth</span><strong>${esc(fmtInt(ev.depth))} km</strong>` +
+    `<span>Mechanism</span><strong>${esc(ev.mechanism_type || "Unknown")}</strong>` +
+    (extra ? `<span>Profile</span><strong>${esc(extra)}</strong>` : "") +
+    `</div>`;
+}
+
+function renderProfileMap(profile, selected, allFeatures, colorMode) {
+  initProfileMap();
+  const layer = state.profileLayer;
+  layer.clearLayers();
+  const selectedIds = new Set(selected.map((e) => e.id));
+
+  for (const f of allFeatures) {
+    const [lon, lat] = f.geometry.coordinates;
+    const p = f.properties;
+    if (lat == null || lon == null || p.depth_km == null) continue;
+    if (selectedIds.has(p.event_id)) continue;
+    L.circleMarker([lat, lon], {
+      radius: 2.3,
+      color: "#7b8794",
+      weight: 0,
+      fillColor: "#7b8794",
+      fillOpacity: 0.18,
+      interactive: false,
+    }).addTo(layer);
+  }
+
+  L.polygon(profileSwathLatLngs(profile), {
+    color: "#70acf5",
+    weight: 1.2,
+    opacity: 0.85,
+    fillColor: "#4c91e8",
+    fillOpacity: 0.12,
+  }).bindTooltip(`Profile swath: ±${profile.halfWidth} km`, { sticky: true }).addTo(layer);
+
+  L.polyline([[profile.a.lat, profile.a.lon], [profile.b.lat, profile.b.lon]], {
+    color: "#ffffff",
+    weight: 3,
+    opacity: 0.95,
+  }).bindTooltip(`A–B profile · ${fmt(profile.length, 0)} km`, { sticky: true }).addTo(layer);
+
+  const endpoint = (latlng, label, latId, lonId) => {
+    const mk = L.marker(latlng, {
+      icon: L.divIcon({ className: "profile-endpoint", html: label, iconSize: [22, 22], iconAnchor: [11, 11] }),
+      draggable: true,
+    }).addTo(layer);
+    mk.bindTooltip("Drag to move", { direction: "top" });
+    mk.on("dragend", () => {
+      const ll = mk.getLatLng();
+      $(latId).value = ll.lat.toFixed(3); $(lonId).value = ll.lng.toFixed(3);
+      drawSandboxPlot();
+    });
+    return mk;
+  };
+  endpoint([profile.a.lat, profile.a.lon], "A", "#profileALat", "#profileALon");
+  endpoint([profile.b.lat, profile.b.lon], "B", "#profileBLat", "#profileBLon");
+
+  for (const ev of selected) {
+    const color = colorMode === "mech" ? mechColor(ev.mechanism_type) : depthColor(ev.depth);
+    const radius = Math.max(3.5, Math.min(9, 3.5 + ((ev.mw || 3.5) - 3) * 1.7));
+    L.circleMarker([ev.lat, ev.lon], {
+      radius,
+      color: "#071018",
+      weight: 0.8,
+      fillColor: color,
+      fillOpacity: 0.86,
+    }).bindTooltip(eventTooltip(ev, `${fmt(ev.along, 0)} km along, ${fmt(ev.across, 1)} km off`), {
+      sticky: true,
+      className: "profile-tooltip",
+      direction: "top",
+    }).addTo(layer);
+  }
+
+  state.profileBounds = profileBounds(profile, selected);
+  $("#profileMapSummary").textContent =
+    `${selected.length.toLocaleString()} events inside the swath · ${fmt(profile.length, 0)} km A–B`;
+  setTimeout(() => {
+    state.profileMap.invalidateSize();
+    if (state.profileBounds.isValid()) {
+      state.profileMap.fitBounds(state.profileBounds.pad(0.08), { animate: false });
+    }
+  }, 30);
+}
+
+const SANDBOX_TITLES = {
+  "cross-section": "Depth cross-section",
+  "depth-hist": "Depth distribution",
+  "mag-freq": "Magnitude–frequency (Gutenberg–Richter)",
+  "mag-time": "Magnitude vs time",
+};
+const sandboxColorMode = () => $("#sandboxColor").value;
+
+function syncSandboxControls() {
+  const type = $("#sandboxPlotType").value;
+  const isXS = type === "cross-section";
+  $("#crossSectionControls").style.display = isXS ? "" : "none";
+  $("#profileMapCard").style.display = isXS ? "" : "none";
+  // colour applies to the cross-section and the mag–time scatter only
+  $("#colorGroup").style.display = (isXS || type === "mag-time" || type === "depth-mag") ? "" : "none";
+  $("#sandboxTitle").textContent = SANDBOX_TITLES[type] || "Sandbox";
+}
+
+async function renderSandbox() {
+  showView("sandbox");
+  $("#sandboxFilterCount").textContent = $("#activeFilterCount").textContent;
+  syncSandboxControls();
+  if ($("#sandboxPlotType").value === "cross-section") {
+    initProfileMap();
+    setTimeout(() => state.profileMap.invalidateSize(), 40);
+  }
+  await drawSandboxPlot();
+}
+
+// Fetch the filtered catalogue once, then dispatch to the selected plot.
+function sandboxEmpty(msg, summary) {
+  if (state.sandboxChart) { state.sandboxChart.destroy(); state.sandboxChart = null; }
+  const plot = $("#crossSectionPlot");
+  plot.classList.add("empty");
+  plot.replaceChildren(el("div", { class: "empty" }, msg));
+  if (summary != null) $("#crossSectionSummary").textContent = summary;
+}
+
+const STAT_PLOTS = {
+  "depth-hist": (ev) => plotDepthHistogram(ev),
+  "mag-freq": (ev) => plotMagFreq(ev),
+  "mag-time": (ev) => plotMagTime(ev, sandboxColorMode()),
+  "cumulative": (ev) => plotCumulative(ev),
+  "depth-mag": (ev) => plotDepthMag(ev, sandboxColorMode()),
+  "mech-breakdown": (ev) => plotMechBreakdown(ev),
+};
+
+async function drawSandboxPlot() {
+  const type = $("#sandboxPlotType").value;
+  sandboxEmpty("Loading data…", "Loading…");
+  let data;
+  try { data = await api("/api/events.geojson?" + filterParams().toString()); }
+  catch (e) { sandboxEmpty("Error: " + e.message, "Load failed"); return; }
+  if (type === "cross-section") return renderCrossSection(data);
+
+  const events = data.features.map(statEvent).filter(Boolean);
+  if (!events.length) { sandboxEmpty("No events match the current filters", "0 events"); return; }
+  const fn = STAT_PLOTS[type] || STAT_PLOTS["depth-hist"];
+  $("#crossSectionSummary").textContent = fn(events);
+}
+
+function renderCrossSection(data) {
+  let profile;
+  try { profile = sandboxProfile(); }
+  catch (e) { sandboxEmpty(e.message, "Profile error"); return; }
+  const events = data.features.map((f) => profileEvent(f, profile)).filter(Boolean);
+  const colour = sandboxColorMode();
+  renderProfileMap(profile, events, data.features, colour);
+  if (!events.length) {
+    sandboxEmpty("No events inside the profile swath",
+      `0 of ${data.features.length.toLocaleString()} events inside ±${profile.halfWidth} km`);
+    return;
+  }
+  plotCrossSectionHC(events, profile, colour);
+  $("#crossSectionSummary").textContent =
+    `${events.length.toLocaleString()} of ${data.features.length.toLocaleString()} events · ` +
+    `${fmt(profile.length, 0)} km profile · ±${profile.halfWidth} km swath`;
+}
+
+function profileFromMap() {
+  if (!state.map) return;
+  const b = state.map.getBounds();
+  $("#profileALat").value = b.getSouth().toFixed(3);
+  $("#profileALon").value = b.getWest().toFixed(3);
+  $("#profileBLat").value = b.getNorth().toFixed(3);
+  $("#profileBLon").value = b.getEast().toFixed(3);
+  drawSandboxPlot();
+}
+
+// Make each filter section collapsible (click the section label to fold it).
+function makeFiltersCollapsible() {
+  for (const g of $$("#filters .filt-group")) {
+    if (g.classList.contains("qc-group")) continue;            // keep QC always visible
+    const label = g.querySelector(":scope > .filt-label");
+    if (!label) continue;
+    g.classList.add("collapsible");
+    label.addEventListener("click", (e) => {
+      if (e.target.closest("input, select, a")) return;
+      e.preventDefault();
+      g.classList.toggle("collapsed");
+    });
+  }
+}
+
+function wireSandbox() {
+  $("#profileWidth").addEventListener("input", (e) => { $("#profileWidthVal").textContent = e.target.value; });
+  $("#profileWidth").addEventListener("change", drawSandboxPlot);
+  $("#sandboxPlotType").addEventListener("change", renderSandbox);
+  $("#drawProfile").addEventListener("click", startDrawProfile);
+  $("#profileFromMap").addEventListener("click", profileFromMap);
+  $("#swapProfile").addEventListener("click", () => {
+    const aLat = $("#profileALat").value, aLon = $("#profileALon").value;
+    $("#profileALat").value = $("#profileBLat").value; $("#profileALon").value = $("#profileBLon").value;
+    $("#profileBLat").value = aLat; $("#profileBLon").value = aLon;
+    drawSandboxPlot();
+  });
+  for (const id of ["#profileALat", "#profileALon", "#profileBLat", "#profileBLon"])
+    $(id).addEventListener("change", drawSandboxPlot);
+  $("#sandboxColor").addEventListener("change", drawSandboxPlot);
+  $("#fitProfileMap").addEventListener("click", () => {
+    if (state.profileMap && state.profileBounds && state.profileBounds.isValid()) {
+      state.profileMap.fitBounds(state.profileBounds.pad(0.08), { animate: false });
+    }
+  });
+  // Collapse / expand the profile map card.
+  $("#toggleProfileMap").addEventListener("click", () => {
+    const card = $("#profileMapCard");
+    const collapsed = card.classList.toggle("collapsed");
+    $("#toggleProfileMap").setAttribute("aria-expanded", String(!collapsed));
+    if (!collapsed && state.profileMap) setTimeout(() => state.profileMap.invalidateSize(), 80);
+  });
+  // Visible export bar.
+  for (const b of $$("#sandboxExport .exp-btn"))
+    b.addEventListener("click", () => sandboxExport(b.dataset.export));
+}
+
+function sandboxExport(kind) {
+  const c = state.sandboxChart;
+  if (!c) { toast("No plot to export yet"); return; }
+  try {
+    if (kind === "png") c.exportChartLocal({ type: "image/png", scale: 2 });
+    else if (kind === "jpeg") c.exportChartLocal({ type: "image/jpeg", scale: 2 });
+    else if (kind === "svg") c.exportChartLocal({ type: "image/svg+xml" });
+    else if (kind === "csv") c.downloadCSV();
+    else if (kind === "json") downloadSandboxJSON(c);
+  } catch (e) { toast("Export failed: " + e.message); }
+}
+
+function downloadSandboxJSON(chart) {
+  let json;
+  if (chart.getDataRows) {
+    const rows = chart.getDataRows();           // [header, ...rows] from export-data
+    const header = rows[0].map((h) => String(h));
+    json = rows.slice(1).map((r) => Object.fromEntries(header.map((h, i) => [h, r[i]])));
+  } else {
+    json = chart.series.map((s) => ({ name: s.name, data: s.options.data }));
+  }
+  const blob = new Blob([JSON.stringify(json, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = (chart.options.title && chart.options.title.text ? chart.options.title.text.replace(/\W+/g, "-").toLowerCase() : "mts-sandbox") + ".json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+  toast("Data downloaded as JSON");
+}
+
+// ----------------------------------------------------------------------------
 // Router
 // ----------------------------------------------------------------------------
 function navigate(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
 function showView(name) {
-  for (const v of ["browse", "detail", "compare"]) $(`#view-${v}`).hidden = (v !== name);
+  for (const v of ["browse", "detail", "compare", "sandbox"]) $(`#view-${v}`).hidden = (v !== name);
   for (const a of $$(".tabs a")) a.classList.toggle("active",
-    (name === "compare" && a.dataset.tab === "compare") ||
-    (name !== "compare" && a.dataset.tab === "browse"));
+    (name === a.dataset.tab) ||
+    ((name === "detail") && a.dataset.tab === "browse"));
 }
 
 function route() {
@@ -835,6 +1698,7 @@ function route() {
   const mEvent = h.match(/^#\/event\/(.+)$/);
   if (mEvent) { showView("detail"); renderDetail(decodeURIComponent(mEvent[1])); return; }
   if (h.startsWith("#/compare")) { showView("compare"); renderCompare(); return; }
+  if (h.startsWith("#/sandbox")) { renderSandbox(); return; }
   showView("browse");
   // The hash is the source of truth for browse state. Apply it only when it
   // carries a (different) query — a bare "#/" keeps the in-memory filters, so
@@ -842,7 +1706,10 @@ function route() {
   const qs = browseQuery(h);
   if (qs && qs !== serializeBrowse()) { applyBrowse(qs); refresh(); }
   updateHash();
-  if (state.map) setTimeout(() => { state.map.invalidateSize(); recenterSelected(); }, 60);
+  if (state.map) setTimeout(() => {
+    state.map.invalidateSize();
+    if (!restoreBboxView()) recenterSelected();
+  }, 60);
 }
 
 // ----------------------------------------------------------------------------
@@ -862,15 +1729,27 @@ async function init() {
   }
   const m = state.meta;
   $("#catstat").textContent =
-    `${m.event_count.toLocaleString()} solutions` +
-    (m.external_event_count ? ` · ${m.external_event_count} with external` : "");
+    (m.qc ? `${m.qc.pass_count.toLocaleString()} of ${m.event_count.toLocaleString()} pass QC`
+          : `${m.event_count.toLocaleString()} solutions`) +
+    (m.external_event_count ? `, ${m.external_event_count.toLocaleString()} referenced` : "");
+  if (m.qc) {
+    const t = m.qc.thresholds;
+    $("#qcNote").textContent =
+      `Mw≤${t.max_mw} · ≥${t.min_stations} stations · VR≥${t.min_vr}% · gap≤${t.max_azgap}° — ` +
+      `${m.qc.pass_count.toLocaleString()} of ${m.event_count.toLocaleString()} pass`;
+  }
   $("#compareCount").textContent = state.compare.size;
-  initMap();
-  buildFacets();
-  wireFilters();
-  wireResizers();
-  window.addEventListener("hashchange", route);
-  route();          // applies any shared filter state carried in the URL
-  refresh();
+  // Run each wiring step in isolation so one failure (e.g. a stale cached
+  // app.js vs newer HTML) can't abort init and leave the tabs/navigation dead.
+  const safe = (fn) => { try { fn(); } catch (e) { console.error("init step failed:", fn && fn.name, e); } };
+  safe(initMap);
+  safe(buildFacets);
+  safe(wireFilters);
+  safe(makeFiltersCollapsible);
+  safe(wireSandbox);
+  safe(wireResizers);
+  window.addEventListener("hashchange", route);   // navigation must work regardless
+  safe(route);                                     // applies shared filter state from the URL
+  safe(refresh);
 }
 init();
